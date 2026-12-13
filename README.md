@@ -1,4 +1,6 @@
-# Mini-SOAR Incident Response Engine
+﻿# Mini-SOAR Incident Response Engine
+
+![Mini-SOAR CI](https://github.com/Gurudarshan-v/Mini-SOAR-incident-response-system/actions/workflows/ci.yml/badge.svg)
 
 A lightweight, cross-platform **Security Orchestration, Automation, and Response (SOAR)** engine built with Python and FastAPI. It ingests SIEM alerts (Wazuh, Elastic, or custom webhooks), enriches indicators with **AbuseIPDB** threat intelligence, enforces defense-in-depth guardrails, executes automated containment via **Windows Defender Firewall (`netsh`)** or **Linux (`iptables`)**, persists active state in **SQLite**, posts **MITRE ATT&CK** alert cards to Discord/Slack, and provides a live dark-mode SOC Operations Console.
 
@@ -8,36 +10,36 @@ A lightweight, cross-platform **Security Orchestration, Automation, and Response
 
 ```text
 [ Wazuh SIEM / Elastic / Web Simulator ]
-                  │  HTTP POST (/webhook/alert + X-API-Key)
-                  ▼
-┌─────────────────────────────────────────────────────────┐
-│               FastAPI Ingestion & Triage                │
-│  • Pydantic Schema & API Key Authentication             │
-│  • Severity Gate (>= 7) & Safelist Protection           │
-│  • SQLite Cooldown Deduplication (WAL Mode)             │
-└────────────────────────────┬────────────────────────────┘
-                             │
-                             ▼
-┌─────────────────────────────────────────────────────────┐
-│            AbuseIPDB Threat Intel Enrichment            │
-│  • Queries IP reputation score before external blocks   │
-│  • Suppresses low-confidence noise (< 50% score)        │
-└────────────────────────────┬────────────────────────────┘
-                             │
-             ┌───────────────┴───────────────┐
-             ▼                               ▼
+                  â”‚  HTTP POST (/webhook/alert + X-API-Key)
+                  â–¼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚               FastAPI Ingestion & Triage                â”‚
+â”‚  â€¢ Pydantic Schema & API Key Authentication             â”‚
+â”‚  â€¢ Severity Gate (>= 7) & Safelist Protection           â”‚
+â”‚  â€¢ SQLite Cooldown Deduplication (WAL Mode)             â”‚
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+                             â”‚
+                             â–¼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚            AbuseIPDB Threat Intel Enrichment            â”‚
+â”‚  â€¢ Queries IP reputation score before external blocks   â”‚
+â”‚  â€¢ Suppresses low-confidence noise (< 50% score)        â”‚
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+                             â”‚
+             â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”´â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+             â–¼                               â–¼
   [ Playbook: block_ip ]          [ Playbook: isolate_host ]
-   • Win netsh / Linux iptables    • Cuts external network
-   • Drops inbound & outbound      • Keeps SOC IP (10.0.0.1)
-             │                               │
-             └───────────────┬───────────────┘
-                             ▼
-┌─────────────────────────────────────────────────────────┐
-│    SQLite State DB  •  Auto-Unban Worker  •  ChatOps    │
-│  • Persists TTLs across restarts & auto-rolls back      │
-│  • Posts MITRE-tagged embeds to Discord / Slack         │
-│  • Streams JSONL audit logs to Live Web Console         │
-└─────────────────────────────────────────────────────────┘
+   â€¢ Win netsh / Linux iptables    â€¢ Cuts external network
+   â€¢ Drops inbound & outbound      â€¢ Keeps SOC IP (10.0.0.1)
+             â”‚                               â”‚
+             â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+                             â–¼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚    SQLite State DB  â€¢  Auto-Unban Worker  â€¢  ChatOps    â”‚
+â”‚  â€¢ Persists TTLs across restarts & auto-rolls back      â”‚
+â”‚  â€¢ Posts MITRE-tagged embeds to Discord / Slack         â”‚
+â”‚  â€¢ Streams JSONL audit logs to Live Web Console         â”‚
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
 ```
 
 ---
@@ -60,31 +62,31 @@ A lightweight, cross-platform **Security Orchestration, Automation, and Response
 
 ```text
 mini-soar/
-├── app/
-│   ├── __init__.py
-│   ├── config.py              # Environment config, safelist, routing & MITRE mappings
-│   ├── dashboard.py           # Self-contained dark-mode SOC Operations Console
-│   ├── db.py                  # SQLite WAL persistence for active blocks & cooldowns
-│   ├── engine.py              # Triage pipeline, guardrails, sweeper & audit logger
-│   ├── main.py                # FastAPI server, webhook routes & background worker
-│   └── threat_intel.py        # AbuseIPDB v2 reputation lookup & lab range handler
-├── integrations/
-│   └── wazuh/
-│       └── custom-soar.py     # Wazuh SIEM custom integration script
-├── playbooks/
-│   ├── __init__.py
-│   ├── block_ip.py            # Windows netsh / Linux iptables IP block & rollback
-│   ├── isolate_host.py        # Host quarantine & restoration playbooks
-│   └── notify_soc.py          # Discord & Slack webhook alert formatter
-├── tests/
-│   ├── __init__.py
-│   └── test_engine.py         # Pytest suite verifying guardrails, TTLs & injection defense
-├── logs/                      # Runtime JSONL audit logs (gitignored)
-├── data/                      # Runtime SQLite database (gitignored)
-├── .env.example               # Environment variable template
-├── .gitignore
-├── requirements.txt
-└── README.md
+â”œâ”€â”€ app/
+â”‚   â”œâ”€â”€ __init__.py
+â”‚   â”œâ”€â”€ config.py              # Environment config, safelist, routing & MITRE mappings
+â”‚   â”œâ”€â”€ dashboard.py           # Self-contained dark-mode SOC Operations Console
+â”‚   â”œâ”€â”€ db.py                  # SQLite WAL persistence for active blocks & cooldowns
+â”‚   â”œâ”€â”€ engine.py              # Triage pipeline, guardrails, sweeper & audit logger
+â”‚   â”œâ”€â”€ main.py                # FastAPI server, webhook routes & background worker
+â”‚   â””â”€â”€ threat_intel.py        # AbuseIPDB v2 reputation lookup & lab range handler
+â”œâ”€â”€ integrations/
+â”‚   â””â”€â”€ wazuh/
+â”‚       â””â”€â”€ custom-soar.py     # Wazuh SIEM custom integration script
+â”œâ”€â”€ playbooks/
+â”‚   â”œâ”€â”€ __init__.py
+â”‚   â”œâ”€â”€ block_ip.py            # Windows netsh / Linux iptables IP block & rollback
+â”‚   â”œâ”€â”€ isolate_host.py        # Host quarantine & restoration playbooks
+â”‚   â””â”€â”€ notify_soc.py          # Discord & Slack webhook alert formatter
+â”œâ”€â”€ tests/
+â”‚   â”œâ”€â”€ __init__.py
+â”‚   â””â”€â”€ test_engine.py         # Pytest suite verifying guardrails, TTLs & injection defense
+â”œâ”€â”€ logs/                      # Runtime JSONL audit logs (gitignored)
+â”œâ”€â”€ data/                      # Runtime SQLite database (gitignored)
+â”œâ”€â”€ .env.example               # Environment variable template
+â”œâ”€â”€ .gitignore
+â”œâ”€â”€ requirements.txt
+â””â”€â”€ README.md
 ```
 
 ---
@@ -93,10 +95,10 @@ mini-soar/
 
 | Alert Category | MITRE ATT&CK Technique | Playbook Triggered | Automated Response |
 | :--- | :--- | :--- | :--- |
-| `brute_force` | **T1110** – Brute Force | `block_ip` | Blocks inbound/outbound traffic from attacker IP |
-| `port_scan` | **T1595** – Active Scanning | `block_ip` | Blocks inbound/outbound traffic from scanner IP |
-| `malware_detected` | **T1204** – User Execution | `isolate_host` | Quarantines host while keeping SOC management IP open |
-| `ransomware_behavior` | **T1486** – Data Encrypted for Impact | `isolate_host` | Quarantines host while keeping SOC management IP open |
+| `brute_force` | **T1110** â€“ Brute Force | `block_ip` | Blocks inbound/outbound traffic from attacker IP |
+| `port_scan` | **T1595** â€“ Active Scanning | `block_ip` | Blocks inbound/outbound traffic from scanner IP |
+| `malware_detected` | **T1204** â€“ User Execution | `isolate_host` | Quarantines host while keeping SOC management IP open |
+| `ransomware_behavior` | **T1486** â€“ Data Encrypted for Impact | `isolate_host` | Quarantines host while keeping SOC management IP open |
 
 ---
 
@@ -139,7 +141,7 @@ Copy `.env.example` to `.env` or export variables directly in your shell:
 | `SOAR_DRY_RUN` | `true` | Set to `false` (as Admin/root) to enforce live OS firewall rules |
 | `SOAR_API_KEY` | `super-secret-soar-key` | Shared secret required in the `X-API-Key` header |
 | `ABUSEIPDB_API_KEY` | `""` | AbuseIPDB v2 API key (uses realistic simulated scores when blank) |
-| `ABUSEIPDB_MIN_CONFIDENCE` | `50` | Minimum AbuseIPDB confidence score (0–100) required to block an IP |
+| `ABUSEIPDB_MIN_CONFIDENCE` | `50` | Minimum AbuseIPDB confidence score (0â€“100) required to block an IP |
 | `SOAR_CHATOPS_WEBHOOK_URL` | `""` | Discord or Slack Incoming Webhook URL for real-time SOC notifications |
 | `SOAR_AUTO_UNBAN_SECONDS` | `60` | Time-to-live (in seconds) before active blocks automatically roll back |
 | `SOAR_DB_PATH` | `data/soar_state.db` | File path for the SQLite state database |
