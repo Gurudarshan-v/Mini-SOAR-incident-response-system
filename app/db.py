@@ -27,12 +27,21 @@ class StateDB:
                     playbook TEXT NOT NULL,
                     alert_id TEXT NOT NULL,
                     category TEXT NOT NULL,
-                    mitre_id TEXT NOT NULL,
+                    mitre_id TEXT NOT NULL DEFAULT 'T0000',
                     created_at REAL NOT NULL,
                     expires_at REAL NOT NULL
                 )
                 """
             )
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(active_containments)").fetchall()
+            }
+            if "mitre_id" not in cols:
+                conn.execute(
+                    "ALTER TABLE active_containments ADD COLUMN mitre_id TEXT NOT NULL DEFAULT 'T0000'"
+                )
+
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS pending_approvals (
@@ -210,3 +219,14 @@ class StateDB:
             updated = dict(row)
             updated["status"] = status
             return updated
+
+    def get_approval_counts(self) -> Dict[str, int]:
+        counts = {"pending": 0, "approved": 0, "rejected": 0}
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT status, COUNT(*) AS cnt FROM pending_approvals GROUP BY status"
+            ).fetchall()
+            for r in rows:
+                st = str(r["status"])
+                counts[st] = int(r["cnt"])
+        return counts
