@@ -7,15 +7,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from app import config
+from app import config, threat_intel
 from app.db import StateDB
 from playbooks import block_ip as block_ip_pb
 from playbooks import isolate_host as isolate_host_pb
-
-try:
-    from app import threat_intel
-except Exception:
-    threat_intel = None
 
 try:
     from playbooks import notify_soc
@@ -89,21 +84,19 @@ class SOAREngine:
         return entries
 
     def _check_reputation(self, ip: str) -> Dict[str, Any]:
-        if threat_intel is None:
-            return {"score": 100, "malicious": True, "source": "default"}
-        fn = getattr(threat_intel, "check_ip_reputation", None) or getattr(
-            threat_intel, "enrich_ip", None
-        )
-        if callable(fn):
-            res = fn(ip)
-            if isinstance(res, dict):
-                score = res.get("abuse_confidence_score", res.get("score", 100))
-                return {
-                    "score": int(score),
-                    "malicious": int(score) >= config.ABUSEIPDB_MIN_CONFIDENCE,
-                    "source": res.get("source", "AbuseIPDB"),
-                }
-        return {"score": 100, "malicious": True, "source": "default"}
+        res = threat_intel.check_ip_reputation(ip)
+        score = int(res.get("abuse_confidence_score", res.get("score", 0)))
+        return {
+            "score": score,
+            "malicious": score >= config.ABUSEIPDB_MIN_CONFIDENCE,
+            "source": res.get("source", "AbuseIPDB"),
+        }
+
+    def _check_file_hash(self, file_hash: str) -> Dict[str, Any]:
+        return threat_intel.enrich_hash(file_hash)
+
+    def _check_domain(self, domain: str) -> Dict[str, Any]:
+        return threat_intel.enrich_domain(domain)
 
     def _notify(self, payload: Dict[str, Any]) -> None:
         if notify_soc is None or not config.CHATOPS_WEBHOOK_URL:
@@ -149,6 +142,7 @@ class SOAREngine:
         category: str,
         mitre: Dict[str, str],
         description: str = "",
+        intel_summary: str = "",
         approved_by: Optional[str] = None,
     ) -> Dict[str, Any]:
         reason_text = description or f"{category} ({mitre['id']})"
@@ -188,6 +182,7 @@ class SOAREngine:
             "playbook": playbook,
             "target": target,
             "mitre": f"{mitre['id']} ({mitre['name']})",
+            "intel_summary": intel_summary,
             "dry_run": config.DRY_RUN,
             "ttl_seconds": config.AUTO_UNBAN_SECONDS,
             "detail": pb_res,
@@ -205,7 +200,7 @@ class SOAREngine:
                 "target": target,
                 "mitre_id": mitre["id"],
                 "mitre_name": mitre["name"],
-                "description": description,
+                "description": f"{description} | {intel_summary}".strip(" |"),
                 "dry_run": config.DRY_RUN,
             }
         )
@@ -216,6 +211,7 @@ class SOAREngine:
             "playbook": playbook,
             "target": target,
             "mitre": mitre,
+            "intel_summary": intel_summary,
             "dry_run": config.DRY_RUN,
             "expires_at": containment["expires_at"],
             "playbook_result": pb_res,
@@ -229,6 +225,8 @@ class SOAREngine:
         description = str(alert.get("description", ""))
         src_ip = alert.get("src_ip")
         host_ip = alert.get("host_ip")
+        file_hash = alert.get("file_hash")
+        domain = alert.get("domain")
 
         if severity < config.SEVERITY_THRESHOLD:
             self._write_audit(
@@ -262,6 +260,24 @@ class SOAREngine:
 
         raw_target = host_ip if playbook == "isolate_host" and host_ip else src_ip
         target = self.validate_ip(raw_target)
+
+        # Validate & enrich optional VirusTotal indicators early to reject malformed inputs
+        vt_notes: List[str] = []
+        vt_results: List[Dict[str, Any]] = []
+
+        if file_hash:
+            hash_intel = self._check_file_hash(file_hash)
+            vt_results.append(hash_intel)
+            vt_notes.append(
+                f"VT SHA256: {hash_intel['malicious_count']}/{hash_intel['total_engines']} ({hash_intel['threat_label']})"
+            )
+
+        if domain:
+            domain_intel = self._check_domain(domain)
+            vt_results.append(domain_intel)
+            vt_notes.append(
+                f"VT Domain [{domain_intel['indicator']}]: {domain_intel['malicious_count']}/{domain_intel['total_engines']} ({domain_intel['threat_label']})"
+            )
 
         if target in config.SAFELIST_IPS:
             self._write_audit(
@@ -314,11 +330,15 @@ class SOAREngine:
                 "reason": f"Action {playbook} for {target} is already queued for analyst approval",
             }
 
-        intel_summary = "N/A (host containment)"
+        vt_confirmed_malicious = any(item.get("malicious") for item in vt_results)
+        intel_parts: List[str] = []
+
         if playbook == "block_ip":
-            intel = self._check_reputation(target)
-            intel_summary = f"{intel['source']}: {intel['score']}%"
-            if intel["score"] < config.ABUSEIPDB_MIN_CONFIDENCE:
+            ip_intel = self._check_reputation(target)
+            intel_parts.append(f"AbuseIPDB: {ip_intel['score']}%")
+            intel_parts.extend(vt_notes)
+
+            if ip_intel["score"] < config.ABUSEIPDB_MIN_CONFIDENCE and not vt_confirmed_malicious:
                 self._write_audit(
                     {
                         "status": "suppressed_low_reputation",
@@ -326,17 +346,43 @@ class SOAREngine:
                         "category": category,
                         "playbook": playbook,
                         "target": target,
-                        "abuse_score": intel["score"],
+                        "abuse_score": ip_intel["score"],
+                        "intel_summary": " | ".join(intel_parts),
                     }
                 )
                 return {
                     "status": "suppressed_low_reputation",
                     "alert_id": alert_id,
                     "target": target,
-                    "abuse_score": intel["score"],
-                    "reason": f"AbuseIPDB score {intel['score']}% below minimum {config.ABUSEIPDB_MIN_CONFIDENCE}%",
+                    "abuse_score": ip_intel["score"],
+                    "intel_summary": " | ".join(intel_parts),
+                    "reason": f"AbuseIPDB score {ip_intel['score']}% below minimum {config.ABUSEIPDB_MIN_CONFIDENCE}%",
                 }
+        else:
+            # For host isolation: if SHA256 or domain indicators were supplied and ALL came back clean,
+            # suppress host quarantine to avoid isolating endpoints on benign false positives.
+            if vt_results and not vt_confirmed_malicious:
+                summary = " | ".join(vt_notes)
+                self._write_audit(
+                    {
+                        "status": "suppressed_clean_indicators",
+                        "alert_id": alert_id,
+                        "category": category,
+                        "playbook": playbook,
+                        "target": target,
+                        "intel_summary": summary,
+                    }
+                )
+                return {
+                    "status": "suppressed_clean_indicators",
+                    "alert_id": alert_id,
+                    "target": target,
+                    "intel_summary": summary,
+                    "reason": f"Supplied VirusTotal indicators below threshold ({summary})",
+                }
+            intel_parts.extend(vt_notes or ["Behavioral telemetry (no IOC hash/domain)"])
 
+        intel_summary = " | ".join(intel_parts)
         mitre = config.MITRE_MAPPING.get(
             category, {"id": "T0000", "name": "Unmapped Technique"}
         )
@@ -369,6 +415,7 @@ class SOAREngine:
                     "playbook": playbook,
                     "target": target,
                     "mitre": f"{mitre['id']} ({mitre['name']})",
+                    "intel_summary": intel_summary,
                     "reason": "Human-in-the-Loop approval required before execution",
                 }
             )
@@ -381,7 +428,7 @@ class SOAREngine:
                     "target": target,
                     "mitre_id": mitre["id"],
                     "mitre_name": mitre["name"],
-                    "description": description,
+                    "description": f"{description} | {intel_summary}".strip(" |"),
                     "dry_run": config.DRY_RUN,
                 }
             )
@@ -392,6 +439,7 @@ class SOAREngine:
                 "playbook": playbook,
                 "target": target,
                 "mitre": mitre,
+                "intel_summary": intel_summary,
                 "record": record,
             }
 
@@ -402,6 +450,7 @@ class SOAREngine:
             category=category,
             mitre=mitre,
             description=description,
+            intel_summary=intel_summary,
         )
 
     def approve_action(
@@ -423,6 +472,7 @@ class SOAREngine:
             category=resolved["category"],
             mitre=mitre,
             description=resolved.get("description", ""),
+            intel_summary=resolved.get("intel_summary", ""),
             approved_by=analyst,
         )
         result["approval_id"] = approval_id

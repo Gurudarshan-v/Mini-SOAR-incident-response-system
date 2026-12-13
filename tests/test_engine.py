@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from app import config, main
 from app.engine import SOAREngine
+from app.threat_intel import EICAR_SHA256
 
 
 @pytest.fixture(autouse=True)
@@ -14,6 +15,8 @@ def isolated_engine(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "API_KEY", "test-secret-key")
     monkeypatch.setattr(config, "AUTO_UNBAN_SECONDS", 30)
     monkeypatch.setattr(config, "APPROVAL_REQUIRED_PLAYBOOKS", {"isolate_host"})
+    monkeypatch.setattr(config, "ABUSEIPDB_API_KEY", "")
+    monkeypatch.setattr(config, "VIRUSTOTAL_API_KEY", "")
 
     test_engine = SOAREngine(db_path=db_file, audit_log_path=log_file)
     monkeypatch.setattr(main, "engine", test_engine)
@@ -108,7 +111,6 @@ def test_critical_playbook_queues_for_human_approval(client):
     assert body["status"] == "pending_approval"
     assert body["approval_id"].startswith("APR-")
 
-    # Verify it is not yet enforced until approved
     state = client.get("/api/state").json()
     assert len(state["pending_approvals"]) == 1
     assert len(state["active_containments"]) == 0
@@ -188,3 +190,81 @@ def test_command_injection_rejected_by_ip_validator(client):
         },
     )
     assert res.status_code == 422
+
+
+def test_virustotal_sha256_enrichment_attaches_to_approval(client):
+    res = client.post(
+        "/webhook/alert",
+        headers=HEADERS,
+        json={
+            "category": "malware_detected",
+            "severity": 12,
+            "host_ip": "10.0.20.31",
+            "file_hash": EICAR_SHA256,
+            "description": "Suspicious binary dropped in Temp",
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "pending_approval"
+    assert "VT SHA256: 58/72" in body["intel_summary"]
+
+
+def test_virustotal_clean_hash_suppresses_false_positive_isolation(client):
+    clean_sha256 = "0" * 64
+    res = client.post(
+        "/webhook/alert",
+        headers=HEADERS,
+        json={
+            "category": "malware_detected",
+            "severity": 10,
+            "host_ip": "10.0.20.44",
+            "file_hash": clean_sha256,
+        },
+    )
+    assert res.status_code == 200
+    assert res.json()["status"] == "suppressed_clean_indicators"
+
+
+def test_virustotal_domain_enrichment_corroborates_c2_block(client):
+    # Even with a low-reputation IP (.10), a malicious VT domain corroborates C2 containment
+    res = client.post(
+        "/webhook/alert",
+        headers=HEADERS,
+        json={
+            "category": "c2_communication",
+            "severity": 10,
+            "src_ip": "198.51.100.10",
+            "domain": "c2-evil-beacon.example",
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "executed"
+    assert "VT Domain [c2-evil-beacon.example]: 14/90" in body["intel_summary"]
+
+
+def test_invalid_sha256_or_domain_rejected_with_422(client):
+    bad_hash = client.post(
+        "/webhook/alert",
+        headers=HEADERS,
+        json={
+            "category": "malware_detected",
+            "severity": 10,
+            "host_ip": "10.0.20.50",
+            "file_hash": "../../etc/passwd",
+        },
+    )
+    assert bad_hash.status_code == 422
+
+    bad_domain = client.post(
+        "/webhook/alert",
+        headers=HEADERS,
+        json={
+            "category": "c2_communication",
+            "severity": 10,
+            "src_ip": "203.0.113.77",
+            "domain": "evil.com; curl http://attacker",
+        },
+    )
+    assert bad_domain.status_code == 422

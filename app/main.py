@@ -19,6 +19,8 @@ class AlertPayload(BaseModel):
     severity: int = Field(..., ge=1, le=15)
     src_ip: Optional[str] = Field(default=None)
     host_ip: Optional[str] = Field(default=None)
+    file_hash: Optional[str] = Field(default=None, description="Optional SHA256 hash for VirusTotal v3 enrichment")
+    domain: Optional[str] = Field(default=None, description="Optional domain name for VirusTotal v3 enrichment")
     description: Optional[str] = Field(default="")
 
 
@@ -51,7 +53,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Mini-SOAR Incident Response Engine",
-    version="1.2.0",
+    version="1.3.0",
     lifespan=lifespan,
 )
 
@@ -67,6 +69,8 @@ def health_check():
         "status": "ok",
         "dry_run": config.DRY_RUN,
         "approval_required": sorted(list(config.APPROVAL_REQUIRED_PLAYBOOKS)),
+        "virustotal_configured": bool(config.VIRUSTOTAL_API_KEY),
+        "abuseipdb_configured": bool(config.ABUSEIPDB_API_KEY),
     }
 
 

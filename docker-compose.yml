@@ -1,0 +1,21 @@
+﻿services:
+  mini-soar:
+    build: .
+    container_name: mini-soar
+    ports:
+      - "8000:8000"
+    environment:
+      SOAR_DRY_RUN: ${SOAR_DRY_RUN:-true}
+      SOAR_API_KEY: ${SOAR_API_KEY:-super-secret-soar-key}
+      SOAR_APPROVAL_PLAYBOOKS: ${SOAR_APPROVAL_PLAYBOOKS:-isolate_host}
+      ABUSEIPDB_API_KEY: ${ABUSEIPDB_API_KEY:-}
+      ABUSEIPDB_MIN_CONFIDENCE: ${ABUSEIPDB_MIN_CONFIDENCE:-50}
+      VIRUSTOTAL_API_KEY: ${VIRUSTOTAL_API_KEY:-}
+      VIRUSTOTAL_MIN_MALICIOUS: ${VIRUSTOTAL_MIN_MALICIOUS:-3}
+      SOAR_CHATOPS_WEBHOOK_URL: ${SOAR_CHATOPS_WEBHOOK_URL:-}
+      SOAR_AUTO_UNBAN_SECONDS: ${SOAR_AUTO_UNBAN_SECONDS:-60}
+      SOAR_DB_PATH: /app/data/soar_state.db
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    restart: unless-stopped

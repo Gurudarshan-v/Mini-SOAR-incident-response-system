@@ -24,7 +24,7 @@
       color: var(--text);
       padding: 24px;
     }
-    .container { max-width: 1200px; margin: 0 auto; }
+    .container { max-width: 1240px; margin: 0 auto; }
     header {
       display: flex;
       justify-content: space-between;
@@ -79,7 +79,7 @@
       color: var(--text);
       padding: 9px 14px;
       border-radius: 8px;
-      font-size: 0.85rem;
+      font-size: 0.84rem;
       font-weight: 600;
       transition: all 0.15s ease;
     }
@@ -136,7 +136,7 @@
     <header>
       <div>
         <h1>Mini-SOAR Operations Console</h1>
-        <div class="subtitle">Automated SIEM Triage, Threat Intel Enrichment &amp; Human-in-the-Loop Containment</div>
+        <div class="subtitle">Multi-IOC Threat Intel (AbuseIPDB + VirusTotal v3) &amp; Human-in-the-Loop Containment</div>
       </div>
       <div class="badges">
         <span id="modeBadge" class="badge dry">MODE: LOADING...</span>
@@ -152,17 +152,20 @@
           <input id="apiKeyInput" type="password" value="super-secret-soar-key" />
         </div>
         <div class="sim-buttons">
-          <button onclick="simulateAlert('brute_force', 10, '203.0.113.45', null, '45 failed SSH logins in 60s')">
-            1. Simulate SSH Brute-Force (Auto Block)
+          <button onclick="simulateAlert({category:'brute_force', severity:10, src_ip:'203.0.113.45', description:'45 failed SSH logins in 60s'})">
+            1. SSH Brute-Force (AbuseIPDB Auto-Block)
           </button>
-          <button onclick="simulateAlert('ransomware_behavior', 12, '198.51.100.77', '10.0.20.14', 'Mass file encryption detected on finance-ws-14')">
-            2. Simulate Ransomware (Queues Approval)
+          <button onclick="simulateAlert({category:'malware_detected', severity:12, host_ip:'10.0.20.14', file_hash:'275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f', description:'Malicious payload dropped on finance-ws-14'})">
+            2. Malware SHA256 (VT v3 + Approval Queue)
           </button>
-          <button onclick="simulateAlert('port_scan', 8, '198.51.100.10', null, 'Low-confidence SYN scan noise')">
-            3. Simulate Low-Reputation Noise
+          <button onclick="simulateAlert({category:'c2_communication', severity:11, src_ip:'203.0.113.99', domain:'c2-evil-beacon.example', description:'Outbound C2 heartbeat detected'})">
+            3. C2 Beacon Domain (VT v3 + AbuseIPDB)
           </button>
-          <button onclick="simulateAlert('brute_force', 10, '192.168.1.1', null, 'Spoofed gateway traffic')">
-            4. Simulate Gateway Safelist Guardrail
+          <button onclick="simulateAlert({category:'port_scan', severity:8, src_ip:'198.51.100.10', description:'Low-confidence SYN scan noise'})">
+            4. Low-Reputation Noise (Suppressed)
+          </button>
+          <button onclick="simulateAlert({category:'brute_force', severity:10, src_ip:'192.168.1.1', description:'Spoofed gateway traffic'})">
+            5. Gateway Safelist Guardrail
           </button>
         </div>
         <div id="simStatus" class="sim-status"></div>
@@ -196,9 +199,9 @@
       return document.getElementById("apiKeyInput").value.trim();
     }
 
-    async function simulateAlert(category, severity, src_ip, host_ip, description) {
+    async function simulateAlert(payload) {
       const statusEl = document.getElementById("simStatus");
-      statusEl.textContent = "Dispatching alert to SOAR webhook...";
+      statusEl.textContent = "Dispatching alert & enriching IOCs...";
       try {
         const res = await fetch("/webhook/alert", {
           method: "POST",
@@ -206,15 +209,15 @@
             "Content-Type": "application/json",
             "X-API-Key": getApiKey()
           },
-          body: JSON.stringify({ category, severity, src_ip, host_ip, description })
+          body: JSON.stringify(payload)
         });
         const data = await res.json();
         if (!res.ok) {
           statusEl.textContent = "Error: " + (data.detail || res.statusText);
         } else if (data.status === "pending_approval") {
-          statusEl.textContent = `Queued for Analyst Approval (${data.approval_id}): ${data.playbook} on ${data.target}`;
+          statusEl.textContent = `Queued (${data.approval_id}): ${data.playbook} on ${data.target} | ${data.intel_summary}`;
         } else {
-          statusEl.textContent = `Result [${data.status}]: ${data.reason || data.playbook + " -> " + data.target}`;
+          statusEl.textContent = `Result [${data.status}]: ${data.reason || (data.playbook + " -> " + data.target + " | " + (data.intel_summary || ""))}`;
         }
         await refreshState();
       } catch (err) {
@@ -276,7 +279,6 @@
         const gates = (state.approval_required_playbooks || []).join(", ") || "none";
         hitlBadge.textContent = `APPROVAL GATE: ${gates}`;
 
-        // Render Pending Approvals
         const approvals = state.pending_approvals || [];
         document.getElementById("approvalCount").textContent = `${approvals.length} Pending`;
         const approvalsEl = document.getElementById("approvalsContainer");
@@ -291,7 +293,7 @@
                   <th>Playbook</th>
                   <th>Target Host</th>
                   <th>MITRE ATT&amp;CK</th>
-                  <th>Reason</th>
+                  <th>Threat Intel (VT v3 / IOC)</th>
                   <th>Waiting</th>
                   <th>Analyst Decision</th>
                 </tr>
@@ -303,7 +305,7 @@
                     <td><span class="pill warn">${a.playbook}</span></td>
                     <td class="mono">${a.target}</td>
                     <td>${a.mitre_id} – ${a.mitre_name}</td>
-                    <td>${a.description || a.category}</td>
+                    <td style="color:#38bdf8;font-size:0.8rem;">${a.intel_summary || a.description || "-"}</td>
                     <td>${a.wait_seconds}s</td>
                     <td style="display:flex;gap:6px;">
                       <button class="btn-approve" onclick="resolveApproval('${a.approval_id}', 'approve')">Approve &amp; Execute</button>
@@ -316,7 +318,6 @@
           `;
         }
 
-        // Render Active Containments
         const active = state.active_containments || [];
         document.getElementById("activeCount").textContent = `${active.length} Active`;
         const activeEl = document.getElementById("activeContainer");
@@ -351,7 +352,6 @@
           `;
         }
 
-        // Render Audit Logs
         const audits = state.audit_logs || [];
         const auditEl = document.getElementById("auditContainer");
         if (audits.length === 0) {
@@ -365,7 +365,7 @@
                   <th>Status</th>
                   <th>Playbook / Category</th>
                   <th>Target</th>
-                  <th>Details</th>
+                  <th>Enrichment &amp; Details</th>
                 </tr>
               </thead>
               <tbody>
@@ -378,7 +378,7 @@
                       <td><span class="pill ${cls}">${st}</span></td>
                       <td>${log.playbook || log.category || "-"}</td>
                       <td class="mono">${log.target || "-"}</td>
-                      <td style="color:var(--muted);">${log.reason || log.mitre || log.approval_id || "-"}</td>
+                      <td style="color:var(--muted);">${log.intel_summary || log.reason || log.mitre || "-"}</td>
                     </tr>
                   `;
                 }).join("")}
