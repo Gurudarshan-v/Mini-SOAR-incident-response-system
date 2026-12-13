@@ -1,47 +1,45 @@
-import os
+﻿import os
+from typing import Dict, Set
 
-# Toggle False on a Linux/Windows lab host with admin privileges to enforce real firewall rules
 DRY_RUN: bool = os.getenv("SOAR_DRY_RUN", "true").lower() == "true"
+API_KEY: str = os.getenv("SOAR_API_KEY", "super-secret-soar-key")
 
-# Shared secret to authenticate incoming webhooks and dashboard actions
-WEBHOOK_API_KEY: str = os.getenv("SOAR_API_KEY", "super-secret-soar-key")
+DB_PATH: str = os.getenv("SOAR_DB_PATH", "data/soar_state.db")
+AUDIT_LOG_PATH: str = os.getenv("SOAR_AUDIT_LOG_PATH", "logs/soar_audit.jsonl")
 
-# AbuseIPDB Threat Intelligence settings (optional — simulates intel if key is empty)
+AUTO_UNBAN_SECONDS: int = int(os.getenv("SOAR_AUTO_UNBAN_SECONDS", "60"))
+SEVERITY_THRESHOLD: int = int(os.getenv("SOAR_SEVERITY_THRESHOLD", "7"))
+SOC_MANAGEMENT_IP: str = os.getenv("SOAR_SOC_IP", "10.0.0.1")
+
 ABUSEIPDB_API_KEY: str = os.getenv("ABUSEIPDB_API_KEY", "")
 ABUSEIPDB_MIN_CONFIDENCE: int = int(os.getenv("ABUSEIPDB_MIN_CONFIDENCE", "50"))
-
-# Discord or Slack Incoming Webhook URL for real-time SOC notifications
 CHATOPS_WEBHOOK_URL: str = os.getenv("SOAR_CHATOPS_WEBHOOK_URL", "")
 
-# SQLite database path for persistent active bans and cooldowns
-DB_PATH: str = os.getenv("SOAR_DB_PATH", "data/soar_state.db")
-
-# Critical infrastructure that must NEVER be blocked or isolated
-SAFELIST_IPS: set[str] = {
+SAFELIST_IPS: Set[str] = {
     "127.0.0.1",
     "::1",
-    "192.168.1.1",   # Default gateway
-    "10.0.0.1",      # Management / SOC server
+    "0.0.0.0",
+    "10.0.0.1",
+    "192.168.1.1",
+    "192.168.0.1",
 }
 
-# Prevent duplicate playbook execution for the same target within N seconds
-COOLDOWN_SECONDS: int = 300
-
-# Automatically roll back firewall blocks/quarantines after N seconds
-AUTO_UNBAN_SECONDS: int = int(os.getenv("SOAR_AUTO_UNBAN_SECONDS", "60"))
-
-# Map alert categories/tags to specific playbooks
-PLAYBOOK_ROUTING: dict[str, str] = {
+PLAYBOOK_ROUTING: Dict[str, str] = {
     "brute_force": "block_ip",
     "port_scan": "block_ip",
     "malware_detected": "isolate_host",
     "ransomware_behavior": "isolate_host",
 }
 
-# MITRE ATT&CK technique mapping for SOC context & ChatOps cards
-MITRE_MAPPING: dict[str, str] = {
-    "brute_force": "T1110 - Brute Force",
-    "port_scan": "T1595 - Active Scanning",
-    "malware_detected": "T1204 - User Execution",
-    "ransomware_behavior": "T1486 - Data Encrypted for Impact",
+APPROVAL_REQUIRED_PLAYBOOKS: Set[str] = {
+    item.strip()
+    for item in os.getenv("SOAR_APPROVAL_PLAYBOOKS", "isolate_host").split(",")
+    if item.strip()
+}
+
+MITRE_MAPPING: Dict[str, Dict[str, str]] = {
+    "brute_force": {"id": "T1110", "name": "Brute Force"},
+    "port_scan": {"id": "T1595", "name": "Active Scanning"},
+    "malware_detected": {"id": "T1204", "name": "User Execution"},
+    "ransomware_behavior": {"id": "T1486", "name": "Data Encrypted for Impact"},
 }

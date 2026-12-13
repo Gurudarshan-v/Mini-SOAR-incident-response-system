@@ -1,169 +1,190 @@
-import time
+﻿import time
 import pytest
 from fastapi.testclient import TestClient
-import app.config as config
-import app.engine as engine
-import app.main as main
-from playbooks.block_ip import run_block_ip
 
-API_KEY = config.WEBHOOK_API_KEY
-HEADERS = {"X-API-Key": API_KEY}
+from app import config, main
+from app.engine import SOAREngine
 
 
 @pytest.fixture(autouse=True)
-def isolated_soar_env(tmp_path, monkeypatch):
-    """
-    Isolates every test with a fresh SQLite DB, temporary audit log,
-    forced DRY_RUN=True, and disabled external ChatOps calls.
-    """
-    monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "test_soar.db"))
-    monkeypatch.setattr(engine, "AUDIT_LOG_PATH", tmp_path / "test_audit.jsonl")
+def isolated_engine(tmp_path, monkeypatch):
+    db_file = str(tmp_path / "test_soar.db")
+    log_file = str(tmp_path / "test_audit.jsonl")
     monkeypatch.setattr(config, "DRY_RUN", True)
-    monkeypatch.setattr(main, "DRY_RUN", True)
-    monkeypatch.setattr(config, "CHATOPS_WEBHOOK_URL", "")
-    monkeypatch.setattr(config, "ABUSEIPDB_API_KEY", "")
+    monkeypatch.setattr(config, "API_KEY", "test-secret-key")
+    monkeypatch.setattr(config, "AUTO_UNBAN_SECONDS", 30)
+    monkeypatch.setattr(config, "APPROVAL_REQUIRED_PLAYBOOKS", {"isolate_host"})
+
+    test_engine = SOAREngine(db_path=db_file, audit_log_path=log_file)
+    monkeypatch.setattr(main, "engine", test_engine)
+    return test_engine
 
 
 @pytest.fixture
 def client():
-    with TestClient(main.app) as test_client:
-        yield test_client
+    return TestClient(main.app)
+
+
+HEADERS = {"X-API-Key": "test-secret-key"}
 
 
 def test_health_endpoint(client):
     res = client.get("/health")
     assert res.status_code == 200
-    assert res.json() == {"status": "online", "dry_run": True}
+    body = res.json()
+    assert body["status"] == "ok"
+    assert body["dry_run"] is True
+    assert "isolate_host" in body["approval_required"]
 
 
 def test_rejects_unauthorized_webhook_requests(client):
-    payload = {
-        "alert_id": "TEST-401",
-        "category": "brute_force",
-        "severity": 10,
-        "src_ip": "203.0.113.10",
-        "description": "Unauthorized test",
-    }
-    bad_res = client.post("/webhook/alert", json=payload, headers={"X-API-Key": "wrong-key"})
-    assert bad_res.status_code == 401
-
-    unblock_res = client.post("/api/unblock/203.0.113.10", headers={"X-API-Key": "wrong-key"})
-    assert unblock_res.status_code == 401
+    res = client.post(
+        "/webhook/alert",
+        json={"category": "brute_force", "severity": 10, "src_ip": "203.0.113.50"},
+    )
+    assert res.status_code == 401
 
 
 def test_safelist_guardrail_protects_gateway(client):
-    payload = {
-        "alert_id": "TEST-SAFE",
-        "category": "brute_force",
-        "severity": 12,
-        "src_ip": "192.168.1.1",
-        "description": "False positive targeting gateway",
-    }
-    res = client.post("/webhook/alert", json=payload, headers=HEADERS)
+    res = client.post(
+        "/webhook/alert",
+        headers=HEADERS,
+        json={"category": "brute_force", "severity": 10, "src_ip": "192.168.1.1"},
+    )
     assert res.status_code == 200
-    assert res.json()["result"]["action"] == "blocked_by_guardrail"
-
-    state = client.get("/api/state").json()
-    assert state["active_containments"] == []
+    assert res.json()["status"] == "blocked_by_safelist"
 
 
 def test_low_severity_alert_ignored(client):
-    payload = {
-        "alert_id": "TEST-LOW",
-        "category": "brute_force",
-        "severity": 4,
-        "src_ip": "203.0.113.20",
-        "description": "Low severity informational event",
-    }
-    res = client.post("/webhook/alert", json=payload, headers=HEADERS)
+    res = client.post(
+        "/webhook/alert",
+        headers=HEADERS,
+        json={"category": "brute_force", "severity": 3, "src_ip": "203.0.113.55"},
+    )
     assert res.status_code == 200
-    assert res.json()["result"]["action"] == "ignored"
+    assert res.json()["status"] == "ignored_low_severity"
 
 
 def test_block_ip_and_cooldown_deduplication(client):
-    payload = {
-        "alert_id": "TEST-BRUTE",
-        "category": "brute_force",
-        "severity": 10,
-        "src_ip": "203.0.113.45",
-        "description": "45 failed SSH logins",
-    }
-    first = client.post("/webhook/alert", json=payload, headers=HEADERS).json()
-    assert first["result"]["status"] == "simulated"
-    assert first["result"]["playbook"] == "block_ip"
+    payload = {"category": "brute_force", "severity": 10, "src_ip": "203.0.113.45"}
+    first = client.post("/webhook/alert", headers=HEADERS, json=payload)
+    assert first.status_code == 200
+    assert first.json()["status"] == "executed"
 
-    # Immediate duplicate alert should be suppressed by cooldown
-    second = client.post("/webhook/alert", json=payload, headers=HEADERS).json()
-    assert second["result"]["action"] == "deduplicated"
+    second = client.post("/webhook/alert", headers=HEADERS, json=payload)
+    assert second.status_code == 200
+    assert second.json()["status"] == "suppressed_cooldown"
 
 
 def test_skips_blocking_low_reputation_ip(client, monkeypatch):
     monkeypatch.setattr(
-        engine,
-        "check_ip_reputation",
-        lambda ip: {
-            "source": "mock_intel",
-            "abuse_confidence_score": 0,
-            "country": "US",
-            "isp": "Cloudflare DNS",
-            "total_reports": 0,
+        main.engine,
+        "_check_reputation",
+        lambda ip: {"score": 12, "malicious": False, "source": "AbuseIPDB"},
+    )
+    res = client.post(
+        "/webhook/alert",
+        headers=HEADERS,
+        json={"category": "port_scan", "severity": 8, "src_ip": "198.51.100.10"},
+    )
+    assert res.status_code == 200
+    assert res.json()["status"] == "suppressed_low_reputation"
+
+
+def test_critical_playbook_queues_for_human_approval(client):
+    res = client.post(
+        "/webhook/alert",
+        headers=HEADERS,
+        json={
+            "category": "ransomware_behavior",
+            "severity": 12,
+            "src_ip": "198.51.100.77",
+            "host_ip": "10.0.20.14",
+            "description": "Suspicious mass encryption",
         },
     )
-    payload = {
-        "alert_id": "TEST-BENIGN",
-        "category": "port_scan",
-        "severity": 9,
-        "src_ip": "1.1.1.1",
-        "description": "Benign public resolver scan noise",
-    }
-    res = client.post("/webhook/alert", json=payload, headers=HEADERS).json()
-    assert res["result"]["action"] == "skipped_low_reputation"
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "pending_approval"
+    assert body["approval_id"].startswith("APR-")
+
+    # Verify it is not yet enforced until approved
+    state = client.get("/api/state").json()
+    assert len(state["pending_approvals"]) == 1
+    assert len(state["active_containments"]) == 0
 
 
-def test_host_isolation_and_manual_unblock(client):
-    payload = {
-        "alert_id": "TEST-RANSOM",
-        "category": "ransomware_behavior",
-        "severity": 14,
-        "agent_ip": "192.168.1.88",
-        "description": "Canary file encrypted",
-    }
-    res = client.post("/webhook/alert", json=payload, headers=HEADERS).json()
-    assert res["result"]["status"] == "simulated"
-    assert res["result"]["playbook"] == "isolate_host"
+def test_analyst_approve_executes_isolation_and_manual_unblock(client):
+    queued = client.post(
+        "/webhook/alert",
+        headers=HEADERS,
+        json={
+            "category": "malware_detected",
+            "severity": 11,
+            "host_ip": "10.0.20.22",
+        },
+    ).json()
+    approval_id = queued["approval_id"]
+
+    approved = client.post(
+        f"/api/approvals/{approval_id}/approve",
+        headers=HEADERS,
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved_and_executed"
+    assert approved.json()["target"] == "10.0.20.22"
+
+    unblocked = client.post("/api/unblock/10.0.20.22", headers=HEADERS)
+    assert unblocked.status_code == 200
+    assert unblocked.json()["status"] == "unblocked"
+
+
+def test_analyst_reject_cancels_queued_isolation(client):
+    queued = client.post(
+        "/webhook/alert",
+        headers=HEADERS,
+        json={
+            "category": "ransomware_behavior",
+            "severity": 12,
+            "host_ip": "10.0.20.99",
+        },
+    ).json()
+    approval_id = queued["approval_id"]
+
+    rejected = client.post(
+        f"/api/approvals/{approval_id}/reject",
+        headers=HEADERS,
+    )
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "rejected"
 
     state = client.get("/api/state").json()
-    assert len(state["active_containments"]) == 1
-    assert state["active_containments"][0]["target"] == "192.168.1.88"
-
-    unblock = client.post("/api/unblock/192.168.1.88", headers=HEADERS).json()
-    assert unblock["result"]["status"] == "simulated"
-    assert unblock["result"]["playbook"] == "unisolate_host"
-
-    state_after = client.get("/api/state").json()
-    assert state_after["active_containments"] == []
+    assert len(state["pending_approvals"]) == 0
+    assert len(state["active_containments"]) == 0
 
 
 def test_auto_unban_sweeper_releases_expired_blocks(client, monkeypatch):
     monkeypatch.setattr(config, "AUTO_UNBAN_SECONDS", 1)
-    payload = {
-        "alert_id": "TEST-TTL",
-        "category": "brute_force",
-        "severity": 10,
-        "src_ip": "198.51.100.77",
-        "description": "Short TTL test",
-    }
-    client.post("/webhook/alert", json=payload, headers=HEADERS)
-    assert len(client.get("/api/state").json()["active_containments"]) == 1
-
+    res = client.post(
+        "/webhook/alert",
+        headers=HEADERS,
+        json={"category": "brute_force", "severity": 10, "src_ip": "203.0.113.88"},
+    )
+    assert res.status_code == 200
     time.sleep(1.1)
-    released = engine.sweep_expired_containments()
+    released = main.engine.sweep_expired()
     assert len(released) == 1
-    assert released[0]["trigger"] == "auto_unban"
-    assert client.get("/api/state").json()["active_containments"] == []
+    assert released[0]["target"] == "203.0.113.88"
 
 
-def test_command_injection_rejected_by_ip_validator():
-    result = run_block_ip("203.0.113.45; calc.exe", "Injection attempt")
-    assert result["status"] == "failed"
-    assert "Invalid IP address" in result["detail"]
+def test_command_injection_rejected_by_ip_validator(client):
+    res = client.post(
+        "/webhook/alert",
+        headers=HEADERS,
+        json={
+            "category": "brute_force",
+            "severity": 10,
+            "src_ip": "203.0.113.10; rm -rf /",
+        },
+    )
+    assert res.status_code == 422

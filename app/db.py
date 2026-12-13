@@ -1,152 +1,212 @@
-import json
+﻿import os
 import sqlite3
-from pathlib import Path
-from typing import Optional
-import app.config as config
+import time
+from typing import Any, Dict, List, Optional
 
 
-def _get_conn() -> sqlite3.Connection:
-    db_file = Path(config.DB_PATH)
-    db_file.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_file), timeout=10)
-    conn.row_factory = sqlite3.Row
-    return conn
+class StateDB:
+    def __init__(self, db_path: str):
+        self.db_path = db_path
+        parent = os.path.dirname(db_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        self._init_db()
 
-
-def init_db() -> None:
-    """Creates tables for active containments and cooldowns if they do not exist."""
-    with _get_conn() as conn:
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS active_containments (
-                target TEXT PRIMARY KEY,
-                playbook TEXT NOT NULL,
-                alert_id TEXT NOT NULL,
-                category TEXT NOT NULL,
-                reason TEXT NOT NULL,
-                mode TEXT NOT NULL,
-                threat_intel_json TEXT,
-                created_at TEXT NOT NULL,
-                expires_at REAL NOT NULL
+        return conn
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS active_containments (
+                    target TEXT PRIMARY KEY,
+                    playbook TEXT NOT NULL,
+                    alert_id TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    mitre_id TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    expires_at REAL NOT NULL
+                )
+                """
             )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS cooldowns (
-                playbook TEXT NOT NULL,
-                target TEXT NOT NULL,
-                expires_at REAL NOT NULL,
-                PRIMARY KEY (playbook, target)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pending_approvals (
+                    approval_id TEXT PRIMARY KEY,
+                    alert_id TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    severity INTEGER NOT NULL,
+                    playbook TEXT NOT NULL,
+                    target TEXT NOT NULL,
+                    src_ip TEXT,
+                    host_ip TEXT,
+                    description TEXT,
+                    mitre_id TEXT NOT NULL,
+                    mitre_name TEXT NOT NULL,
+                    intel_summary TEXT,
+                    created_at REAL NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                )
+                """
             )
-            """
-        )
+            conn.commit()
 
+    def is_target_contained(self, target: str) -> bool:
+        now = time.time()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT expires_at FROM active_containments WHERE target = ?",
+                (target,),
+            ).fetchone()
+            return bool(row and row["expires_at"] > now)
 
-def get_cooldown(playbook: str, target: str) -> Optional[float]:
-    init_db()
-    with _get_conn() as conn:
-        row = conn.execute(
-            "SELECT expires_at FROM cooldowns WHERE playbook = ? AND target = ?",
-            (playbook, target),
-        ).fetchone()
-        return float(row["expires_at"]) if row else None
-
-
-def set_cooldown(playbook: str, target: str, expires_at: float) -> None:
-    init_db()
-    with _get_conn() as conn:
-        conn.execute(
-            """
-            INSERT INTO cooldowns (playbook, target, expires_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(playbook, target) DO UPDATE SET expires_at = excluded.expires_at
-            """,
-            (playbook, target, expires_at),
-        )
-
-
-def delete_cooldown(playbook: str, target: str) -> None:
-    init_db()
-    with _get_conn() as conn:
-        conn.execute(
-            "DELETE FROM cooldowns WHERE playbook = ? AND target = ?",
-            (playbook, target),
-        )
-
-
-def upsert_containment(record: dict) -> None:
-    init_db()
-    intel_json = json.dumps(record["threat_intel"]) if record.get("threat_intel") else None
-    with _get_conn() as conn:
-        conn.execute(
-            """
-            INSERT INTO active_containments (
-                target, playbook, alert_id, category, reason, mode,
-                threat_intel_json, created_at, expires_at
+    def add_containment(
+        self,
+        target: str,
+        playbook: str,
+        alert_id: str,
+        category: str,
+        mitre_id: str,
+        ttl_seconds: int,
+    ) -> Dict[str, Any]:
+        now = time.time()
+        expires_at = now + ttl_seconds
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO active_containments
+                (target, playbook, alert_id, category, mitre_id, created_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (target, playbook, alert_id, category, mitre_id, now, expires_at),
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(target) DO UPDATE SET
-                playbook = excluded.playbook,
-                alert_id = excluded.alert_id,
-                category = excluded.category,
-                reason = excluded.reason,
-                mode = excluded.mode,
-                threat_intel_json = excluded.threat_intel_json,
-                created_at = excluded.created_at,
-                expires_at = excluded.expires_at
-            """,
-            (
-                record["target"],
-                record["playbook"],
-                record["alert_id"],
-                record["category"],
-                record["reason"],
-                record["mode"],
-                intel_json,
-                record["created_at"],
-                record["expires_at"],
-            ),
-        )
+            conn.commit()
+        return {
+            "target": target,
+            "playbook": playbook,
+            "alert_id": alert_id,
+            "category": category,
+            "mitre_id": mitre_id,
+            "created_at": now,
+            "expires_at": expires_at,
+        }
 
+    def remove_containment(self, target: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM active_containments WHERE target = ?",
+                (target,),
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute("DELETE FROM active_containments WHERE target = ?", (target,))
+            conn.commit()
+            return dict(row)
 
-def pop_containment(target: str) -> Optional[dict]:
-    init_db()
-    with _get_conn() as conn:
-        row = conn.execute(
-            "SELECT * FROM active_containments WHERE target = ?",
-            (target,),
-        ).fetchone()
-        if not row:
-            return None
-        conn.execute("DELETE FROM active_containments WHERE target = ?", (target,))
-        item = dict(row)
-        intel_raw = item.pop("threat_intel_json", None)
-        item["threat_intel"] = json.loads(intel_raw) if intel_raw else None
-        return item
+    def list_active_containments(self) -> List[Dict[str, Any]]:
+        now = time.time()
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM active_containments ORDER BY created_at DESC"
+            ).fetchall()
+            results = []
+            for r in rows:
+                item = dict(r)
+                item["remaining_seconds"] = max(0, int(round(item["expires_at"] - now)))
+                results.append(item)
+            return results
 
+    def get_expired_containments(self) -> List[Dict[str, Any]]:
+        now = time.time()
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM active_containments WHERE expires_at <= ?",
+                (now,),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
-def list_active_containments() -> list[dict]:
-    init_db()
-    with _get_conn() as conn:
-        rows = conn.execute(
-            "SELECT * FROM active_containments ORDER BY expires_at ASC"
-        ).fetchall()
-        results = []
-        for row in rows:
-            item = dict(row)
-            intel_raw = item.pop("threat_intel_json", None)
-            item["threat_intel"] = json.loads(intel_raw) if intel_raw else None
-            results.append(item)
-        return results
+    def has_pending_approval(self, target: str, playbook: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT approval_id FROM pending_approvals
+                WHERE target = ? AND playbook = ? AND status = 'pending'
+                """,
+                (target, playbook),
+            ).fetchone()
+            return row is not None
 
+    def create_pending_approval(self, record: Dict[str, Any]) -> Dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO pending_approvals
+                (approval_id, alert_id, category, severity, playbook, target,
+                 src_ip, host_ip, description, mitre_id, mitre_name, intel_summary,
+                 created_at, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+                """,
+                (
+                    record["approval_id"],
+                    record["alert_id"],
+                    record["category"],
+                    record["severity"],
+                    record["playbook"],
+                    record["target"],
+                    record.get("src_ip"),
+                    record.get("host_ip"),
+                    record.get("description", ""),
+                    record["mitre_id"],
+                    record["mitre_name"],
+                    record.get("intel_summary", ""),
+                    record["created_at"],
+                ),
+            )
+            conn.commit()
+        return record
 
-def get_expired_targets(now: float) -> list[str]:
-    init_db()
-    with _get_conn() as conn:
-        rows = conn.execute(
-            "SELECT target FROM active_containments WHERE expires_at <= ?",
-            (now,),
-        ).fetchall()
-        return [row["target"] for row in rows]
+    def get_pending_approval(self, approval_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM pending_approvals WHERE approval_id = ?",
+                (approval_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_pending_approvals(self) -> List[Dict[str, Any]]:
+        now = time.time()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM pending_approvals
+                WHERE status = 'pending'
+                ORDER BY created_at DESC
+                """
+            ).fetchall()
+            results = []
+            for r in rows:
+                item = dict(r)
+                item["wait_seconds"] = max(0, int(round(now - item["created_at"])))
+                results.append(item)
+            return results
+
+    def resolve_pending_approval(self, approval_id: str, status: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM pending_approvals WHERE approval_id = ? AND status = 'pending'",
+                (approval_id,),
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                "UPDATE pending_approvals SET status = ? WHERE approval_id = ?",
+                (status, approval_id),
+            )
+            conn.commit()
+            updated = dict(row)
+            updated["status"] = status
+            return updated

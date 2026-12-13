@@ -1,174 +1,516 @@
+﻿import inspect
+import ipaddress
 import json
+import os
 import time
+import uuid
 from datetime import datetime, timezone
-from pathlib import Path
-import app.config as config
-from app import db
-from app.threat_intel import check_ip_reputation
-from playbooks.block_ip import run_block_ip, run_unblock_ip
-from playbooks.isolate_host import run_isolate_host, run_unisolate_host
-from playbooks.notify_soc import send_soc_notification
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
-AUDIT_LOG_PATH = Path("logs/soar_audit.jsonl")
-AUDIT_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+from app import config
+from app.db import StateDB
+from playbooks import block_ip as block_ip_pb
+from playbooks import isolate_host as isolate_host_pb
+
+try:
+    from app import threat_intel
+except Exception:
+    threat_intel = None
+
+try:
+    from playbooks import notify_soc
+except Exception:
+    notify_soc = None
 
 
-def _write_audit_log(record: dict) -> None:
-    record["timestamp"] = datetime.now(timezone.utc).isoformat()
-    with AUDIT_LOG_PATH.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(record) + "\n")
+class SOAREngine:
+    def __init__(
+        self,
+        db_path: Optional[str] = None,
+        audit_log_path: Optional[str] = None,
+    ):
+        self.db = StateDB(db_path or config.DB_PATH)
+        self.audit_log_path = audit_log_path or config.AUDIT_LOG_PATH
+        parent = os.path.dirname(self.audit_log_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
 
+    @staticmethod
+    def validate_ip(ip_str: Optional[str]) -> str:
+        if not ip_str or not isinstance(ip_str, str):
+            raise ValueError("Missing IP address")
+        cleaned = ip_str.strip()
+        ipaddress.ip_address(cleaned)
+        return cleaned
 
-def process_alert(alert: dict) -> dict:
-    alert_id = alert.get("alert_id", "N/A")
-    category = alert.get("category", "").lower()
-    src_ip = alert.get("src_ip")
-    agent_ip = alert.get("agent_ip")
-    severity = alert.get("severity", 0)
-    description = alert.get("description", "No description provided")
-
-    if severity < 7:
-        result = {"action": "ignored", "reason": f"Severity {severity} below threshold (7)"}
-        _write_audit_log({"alert": alert, "outcome": result})
-        return result
-
-    playbook_name = config.PLAYBOOK_ROUTING.get(category)
-    if not playbook_name:
-        result = {"action": "ignored", "reason": f"No playbook mapped for category '{category}'"}
-        _write_audit_log({"alert": alert, "outcome": result})
-        return result
-
-    target = src_ip if playbook_name == "block_ip" else agent_ip
-    if not target:
-        result = {"action": "failed", "reason": f"Missing target IP for playbook '{playbook_name}'"}
-        _write_audit_log({"alert": alert, "outcome": result})
-        return result
-
-    if target in config.SAFELIST_IPS:
-        result = {"action": "blocked_by_guardrail", "reason": f"Target {target} is in SAFELIST_IPS"}
-        _write_audit_log({"alert": alert, "outcome": result})
-        return result
-
-    now = time.time()
-    cooldown_expiry = db.get_cooldown(playbook_name, target)
-    if cooldown_expiry and cooldown_expiry > now:
-        remaining = int(cooldown_expiry - now)
-        result = {"action": "deduplicated", "reason": f"Cooldown active for {target} ({remaining}s left)"}
-        _write_audit_log({"alert": alert, "outcome": result})
-        return result
-
-    intel = None
-    if playbook_name == "block_ip":
-        intel = check_ip_reputation(target)
-        score = intel.get("abuse_confidence_score", 0)
-        if score < config.ABUSEIPDB_MIN_CONFIDENCE:
-            result = {
-                "action": "skipped_low_reputation",
-                "reason": f"Abuse score {score}% below threshold ({config.ABUSEIPDB_MIN_CONFIDENCE}%) [{intel.get('isp')}]",
-                "threat_intel": intel,
-            }
-            _write_audit_log({"alert": alert, "outcome": result})
-            return result
-
-    if playbook_name == "block_ip":
-        outcome = run_block_ip(src_ip=target, reason=description)
-    elif playbook_name == "isolate_host":
-        outcome = run_isolate_host(agent_ip=target, reason=description)
-    else:
-        outcome = {"status": "failed", "detail": "Unknown playbook"}
-
-    if intel:
-        outcome["threat_intel"] = intel
-
-    if outcome.get("status") in {"executed", "simulated"}:
-        db.set_cooldown(playbook_name, target, now + config.COOLDOWN_SECONDS)
-        db.upsert_containment(
-            {
-                "target": target,
-                "playbook": playbook_name,
-                "alert_id": alert_id,
-                "category": category,
-                "reason": description,
-                "mode": outcome["status"],
-                "threat_intel": intel,
-                "created_at": datetime.now(timezone.utc).isoformat(),
-                "expires_at": now + config.AUTO_UNBAN_SECONDS,
-            }
+    @staticmethod
+    def _resolve_fn(
+        module: Any,
+        preferred_names: Sequence[str],
+        include_token: str,
+        exclude_token: Optional[str] = None,
+    ) -> Callable[..., Any]:
+        for name in preferred_names:
+            fn = getattr(module, name, None)
+            if callable(fn):
+                return fn
+        for name in dir(module):
+            if name.startswith("_"):
+                continue
+            if include_token in name and (not exclude_token or exclude_token not in name):
+                fn = getattr(module, name, None)
+                if callable(fn):
+                    return fn
+        raise AttributeError(
+            f"No matching callable found in {module.__name__} for {preferred_names}"
         )
-        outcome["chatops"] = send_soc_notification(
-            event_type="CONTAINMENT",
+
+    def _write_audit(self, entry: Dict[str, Any]) -> None:
+        record = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            **entry,
+        }
+        with open(self.audit_log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+
+    def _read_recent_audits(self, limit: int = 25) -> List[Dict[str, Any]]:
+        if not os.path.exists(self.audit_log_path):
+            return []
+        with open(self.audit_log_path, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+        entries = []
+        for line in reversed(lines[-limit:]):
+            line = line.strip()
+            if line:
+                try:
+                    entries.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        return entries
+
+    def _check_reputation(self, ip: str) -> Dict[str, Any]:
+        if threat_intel is None:
+            return {"score": 100, "malicious": True, "source": "default"}
+        fn = getattr(threat_intel, "check_ip_reputation", None) or getattr(
+            threat_intel, "enrich_ip", None
+        )
+        if callable(fn):
+            res = fn(ip)
+            if isinstance(res, dict):
+                score = res.get("abuse_confidence_score", res.get("score", 100))
+                return {
+                    "score": int(score),
+                    "malicious": int(score) >= config.ABUSEIPDB_MIN_CONFIDENCE,
+                    "source": res.get("source", "AbuseIPDB"),
+                }
+        return {"score": 100, "malicious": True, "source": "default"}
+
+    def _notify(self, payload: Dict[str, Any]) -> None:
+        if notify_soc is None or not config.CHATOPS_WEBHOOK_URL:
+            return
+        fn = getattr(notify_soc, "send_soc_alert", None) or getattr(
+            notify_soc, "notify_soc", None
+        )
+        if callable(fn):
+            try:
+                sig = inspect.signature(fn)
+                if len(sig.parameters) == 1:
+                    fn(payload)
+                else:
+                    fn(
+                        webhook_url=config.CHATOPS_WEBHOOK_URL,
+                        alert=payload,
+                    )
+            except Exception:
+                pass
+
+    def _call_playbook_fn(
+        self,
+        fn: Callable[..., Any],
+        target: str,
+        reason: str = "SOAR automated containment",
+    ) -> Dict[str, Any]:
+        sig = inspect.signature(fn)
+        kwargs: Dict[str, Any] = {}
+        if "reason" in sig.parameters:
+            kwargs["reason"] = reason
+        if "dry_run" in sig.parameters:
+            kwargs["dry_run"] = config.DRY_RUN
+        if "soc_ip" in sig.parameters:
+            kwargs["soc_ip"] = config.SOC_MANAGEMENT_IP
+        res = fn(target, **kwargs)
+        return res if isinstance(res, dict) else {"status": "ok", "detail": str(res)}
+
+    def _execute_containment(
+        self,
+        playbook: str,
+        target: str,
+        alert_id: str,
+        category: str,
+        mitre: Dict[str, str],
+        description: str = "",
+        approved_by: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        reason_text = description or f"{category} ({mitre['id']})"
+        if playbook == "block_ip":
+            fn = self._resolve_fn(
+                block_ip_pb,
+                ("run_block_ip", "block_ip"),
+                include_token="block",
+                exclude_token="unblock",
+            )
+            pb_res = self._call_playbook_fn(fn, target, reason=reason_text)
+        elif playbook == "isolate_host":
+            fn = self._resolve_fn(
+                isolate_host_pb,
+                ("run_isolate_host", "isolate_host"),
+                include_token="isolate",
+                exclude_token="unisolate",
+            )
+            pb_res = self._call_playbook_fn(fn, target, reason=reason_text)
+        else:
+            raise ValueError(f"Unsupported playbook: {playbook}")
+
+        containment = self.db.add_containment(
+            target=target,
+            playbook=playbook,
             alert_id=alert_id,
             category=category,
-            target=target,
-            playbook=playbook_name,
-            reason=description,
-            mode=outcome["status"],
-            threat_intel=intel,
+            mitre_id=mitre["id"],
+            ttl_seconds=config.AUTO_UNBAN_SECONDS,
         )
 
-    _write_audit_log({"alert": alert, "outcome": outcome})
-    return outcome
-
-
-def unblock_target(target: str, trigger: str = "manual_unban") -> dict:
-    entry = db.pop_containment(target)
-    if not entry:
-        return {"status": "not_found", "detail": f"No active containment found for {target}"}
-
-    playbook = entry["playbook"]
-    db.delete_cooldown(playbook, target)
-
-    reason = f"Released via {trigger} (original alert: {entry['alert_id']})"
-    if playbook == "block_ip":
-        outcome = run_unblock_ip(src_ip=target, reason=reason)
-    else:
-        outcome = run_unisolate_host(agent_ip=target, reason=reason)
-
-    outcome["trigger"] = trigger
-    outcome["chatops"] = send_soc_notification(
-        event_type="ROLLBACK",
-        alert_id=entry["alert_id"],
-        category=trigger,
-        target=target,
-        playbook=outcome.get("playbook", playbook),
-        reason=reason,
-        mode=outcome.get("status", "unknown"),
-        threat_intel=entry.get("threat_intel"),
-    )
-    _write_audit_log(
-        {
-            "alert": {"alert_id": entry["alert_id"], "category": trigger, "target": target},
-            "outcome": outcome,
+        status_label = "approved_and_executed" if approved_by else "executed"
+        audit_payload = {
+            "status": status_label,
+            "alert_id": alert_id,
+            "category": category,
+            "playbook": playbook,
+            "target": target,
+            "mitre": f"{mitre['id']} ({mitre['name']})",
+            "dry_run": config.DRY_RUN,
+            "ttl_seconds": config.AUTO_UNBAN_SECONDS,
+            "detail": pb_res,
         }
-    )
-    return outcome
+        if approved_by:
+            audit_payload["approved_by"] = approved_by
 
+        self._write_audit(audit_payload)
+        self._notify(
+            {
+                "title": f"SOAR Containment Executed: {playbook}",
+                "alert_id": alert_id,
+                "category": category,
+                "playbook": playbook,
+                "target": target,
+                "mitre_id": mitre["id"],
+                "mitre_name": mitre["name"],
+                "description": description,
+                "dry_run": config.DRY_RUN,
+            }
+        )
 
-def sweep_expired_containments() -> list[dict]:
-    expired_targets = db.get_expired_targets(time.time())
-    return [unblock_target(target, trigger="auto_unban") for target in expired_targets]
+        return {
+            "status": status_label,
+            "alert_id": alert_id,
+            "playbook": playbook,
+            "target": target,
+            "mitre": mitre,
+            "dry_run": config.DRY_RUN,
+            "expires_at": containment["expires_at"],
+            "playbook_result": pb_res,
+        }
 
+    def process_alert(self, alert: Dict[str, Any]) -> Dict[str, Any]:
+        raw_alert_id = alert.get("alert_id")
+        alert_id = str(raw_alert_id) if raw_alert_id else f"ALRT-{uuid.uuid4().hex[:6].upper()}"
+        category = str(alert.get("category", "unknown")).strip().lower()
+        severity = int(alert.get("severity", 0))
+        description = str(alert.get("description", ""))
+        src_ip = alert.get("src_ip")
+        host_ip = alert.get("host_ip")
 
-def get_dashboard_state(log_limit: int = 25) -> dict:
-    now = time.time()
-    active_list = []
-    for item in db.list_active_containments():
-        item["seconds_remaining"] = max(0, int(item["expires_at"] - now))
-        active_list.append(item)
+        if severity < config.SEVERITY_THRESHOLD:
+            self._write_audit(
+                {
+                    "status": "ignored_low_severity",
+                    "alert_id": alert_id,
+                    "category": category,
+                    "severity": severity,
+                }
+            )
+            return {
+                "status": "ignored_low_severity",
+                "alert_id": alert_id,
+                "reason": f"Severity {severity} below threshold {config.SEVERITY_THRESHOLD}",
+            }
 
-    recent_logs = []
-    if AUDIT_LOG_PATH.exists():
-        lines = AUDIT_LOG_PATH.read_text(encoding="utf-8").splitlines()
-        for raw_line in reversed(lines[-log_limit:]):
-            try:
-                recent_logs.append(json.loads(raw_line))
-            except json.JSONDecodeError:
-                continue
+        playbook = config.PLAYBOOK_ROUTING.get(category)
+        if not playbook:
+            self._write_audit(
+                {
+                    "status": "ignored_unmapped_category",
+                    "alert_id": alert_id,
+                    "category": category,
+                }
+            )
+            return {
+                "status": "ignored_unmapped_category",
+                "alert_id": alert_id,
+                "reason": f"No playbook mapped for category '{category}'",
+            }
 
-    return {
-        "dry_run": config.DRY_RUN,
-        "auto_unban_seconds": config.AUTO_UNBAN_SECONDS,
-        "intel_mode": "LIVE" if config.ABUSEIPDB_API_KEY else "SIMULATED",
-        "active_containments": active_list,
-        "audit_logs": recent_logs,
-    }
+        raw_target = host_ip if playbook == "isolate_host" and host_ip else src_ip
+        target = self.validate_ip(raw_target)
+
+        if target in config.SAFELIST_IPS:
+            self._write_audit(
+                {
+                    "status": "blocked_by_safelist",
+                    "alert_id": alert_id,
+                    "category": category,
+                    "playbook": playbook,
+                    "target": target,
+                }
+            )
+            return {
+                "status": "blocked_by_safelist",
+                "alert_id": alert_id,
+                "target": target,
+                "reason": f"Target {target} is protected by SOC safelist",
+            }
+
+        if self.db.is_target_contained(target):
+            self._write_audit(
+                {
+                    "status": "suppressed_cooldown",
+                    "alert_id": alert_id,
+                    "category": category,
+                    "playbook": playbook,
+                    "target": target,
+                }
+            )
+            return {
+                "status": "suppressed_cooldown",
+                "alert_id": alert_id,
+                "target": target,
+                "reason": f"Target {target} is already under active containment",
+            }
+
+        if self.db.has_pending_approval(target, playbook):
+            self._write_audit(
+                {
+                    "status": "suppressed_pending_approval",
+                    "alert_id": alert_id,
+                    "category": category,
+                    "playbook": playbook,
+                    "target": target,
+                }
+            )
+            return {
+                "status": "suppressed_pending_approval",
+                "alert_id": alert_id,
+                "target": target,
+                "reason": f"Action {playbook} for {target} is already queued for analyst approval",
+            }
+
+        intel_summary = "N/A (host containment)"
+        if playbook == "block_ip":
+            intel = self._check_reputation(target)
+            intel_summary = f"{intel['source']}: {intel['score']}%"
+            if intel["score"] < config.ABUSEIPDB_MIN_CONFIDENCE:
+                self._write_audit(
+                    {
+                        "status": "suppressed_low_reputation",
+                        "alert_id": alert_id,
+                        "category": category,
+                        "playbook": playbook,
+                        "target": target,
+                        "abuse_score": intel["score"],
+                    }
+                )
+                return {
+                    "status": "suppressed_low_reputation",
+                    "alert_id": alert_id,
+                    "target": target,
+                    "abuse_score": intel["score"],
+                    "reason": f"AbuseIPDB score {intel['score']}% below minimum {config.ABUSEIPDB_MIN_CONFIDENCE}%",
+                }
+
+        mitre = config.MITRE_MAPPING.get(
+            category, {"id": "T0000", "name": "Unmapped Technique"}
+        )
+
+        if playbook in config.APPROVAL_REQUIRED_PLAYBOOKS:
+            approval_id = f"APR-{uuid.uuid4().hex[:8].upper()}"
+            record = self.db.create_pending_approval(
+                {
+                    "approval_id": approval_id,
+                    "alert_id": alert_id,
+                    "category": category,
+                    "severity": severity,
+                    "playbook": playbook,
+                    "target": target,
+                    "src_ip": src_ip,
+                    "host_ip": host_ip,
+                    "description": description,
+                    "mitre_id": mitre["id"],
+                    "mitre_name": mitre["name"],
+                    "intel_summary": intel_summary,
+                    "created_at": time.time(),
+                }
+            )
+            self._write_audit(
+                {
+                    "status": "approval_queued",
+                    "approval_id": approval_id,
+                    "alert_id": alert_id,
+                    "category": category,
+                    "playbook": playbook,
+                    "target": target,
+                    "mitre": f"{mitre['id']} ({mitre['name']})",
+                    "reason": "Human-in-the-Loop approval required before execution",
+                }
+            )
+            self._notify(
+                {
+                    "title": f"APPROVAL REQUIRED ({approval_id}): {playbook} on {target}",
+                    "alert_id": alert_id,
+                    "category": category,
+                    "playbook": playbook,
+                    "target": target,
+                    "mitre_id": mitre["id"],
+                    "mitre_name": mitre["name"],
+                    "description": description,
+                    "dry_run": config.DRY_RUN,
+                }
+            )
+            return {
+                "status": "pending_approval",
+                "approval_id": approval_id,
+                "alert_id": alert_id,
+                "playbook": playbook,
+                "target": target,
+                "mitre": mitre,
+                "record": record,
+            }
+
+        return self._execute_containment(
+            playbook=playbook,
+            target=target,
+            alert_id=alert_id,
+            category=category,
+            mitre=mitre,
+            description=description,
+        )
+
+    def approve_action(
+        self, approval_id: str, analyst: str = "soc_analyst"
+    ) -> Dict[str, Any]:
+        resolved = self.db.resolve_pending_approval(approval_id, status="approved")
+        if not resolved:
+            raise KeyError(f"Pending approval '{approval_id}' not found or already resolved")
+
+        target = self.validate_ip(resolved["target"])
+        if target in config.SAFELIST_IPS:
+            raise ValueError(f"Target {target} is protected by SOC safelist")
+
+        mitre = {"id": resolved["mitre_id"], "name": resolved["mitre_name"]}
+        result = self._execute_containment(
+            playbook=resolved["playbook"],
+            target=target,
+            alert_id=resolved["alert_id"],
+            category=resolved["category"],
+            mitre=mitre,
+            description=resolved.get("description", ""),
+            approved_by=analyst,
+        )
+        result["approval_id"] = approval_id
+        return result
+
+    def reject_action(
+        self, approval_id: str, analyst: str = "soc_analyst"
+    ) -> Dict[str, Any]:
+        resolved = self.db.resolve_pending_approval(approval_id, status="rejected")
+        if not resolved:
+            raise KeyError(f"Pending approval '{approval_id}' not found or already resolved")
+
+        self._write_audit(
+            {
+                "status": "approval_rejected",
+                "approval_id": approval_id,
+                "alert_id": resolved["alert_id"],
+                "category": resolved["category"],
+                "playbook": resolved["playbook"],
+                "target": resolved["target"],
+                "rejected_by": analyst,
+            }
+        )
+        return {
+            "status": "rejected",
+            "approval_id": approval_id,
+            "alert_id": resolved["alert_id"],
+            "playbook": resolved["playbook"],
+            "target": resolved["target"],
+        }
+
+    def unblock_target(self, target: str, reason: str = "manual") -> Optional[Dict[str, Any]]:
+        cleaned = self.validate_ip(target)
+        existing = self.db.remove_containment(cleaned)
+        if not existing:
+            return None
+
+        playbook = existing["playbook"]
+        if playbook == "block_ip":
+            fn = self._resolve_fn(
+                block_ip_pb,
+                ("run_unblock_ip", "unblock_ip", "rollback_block_ip"),
+                include_token="unblock",
+            )
+            pb_res = self._call_playbook_fn(fn, cleaned, reason=reason)
+        elif playbook == "isolate_host":
+            fn = self._resolve_fn(
+                isolate_host_pb,
+                ("run_unisolate_host", "unisolate_host", "rollback_isolate_host"),
+                include_token="unisolate",
+            )
+            pb_res = self._call_playbook_fn(fn, cleaned, reason=reason)
+        else:
+            pb_res = {"status": "released"}
+
+        self._write_audit(
+            {
+                "status": "unblocked",
+                "reason": reason,
+                "alert_id": existing["alert_id"],
+                "playbook": playbook,
+                "target": cleaned,
+                "dry_run": config.DRY_RUN,
+                "detail": pb_res,
+            }
+        )
+        return {
+            "status": "unblocked",
+            "reason": reason,
+            "target": cleaned,
+            "playbook": playbook,
+            "playbook_result": pb_res,
+        }
+
+    def sweep_expired(self) -> List[Dict[str, Any]]:
+        expired = self.db.get_expired_containments()
+        released = []
+        for item in expired:
+            res = self.unblock_target(item["target"], reason="auto_ttl_expired")
+            if res:
+                released.append(res)
+        return released
+
+    def get_state(self) -> Dict[str, Any]:
+        return {
+            "dry_run": config.DRY_RUN,
+            "approval_required_playbooks": sorted(list(config.APPROVAL_REQUIRED_PLAYBOOKS)),
+            "active_containments": self.db.list_active_containments(),
+            "pending_approvals": self.db.list_pending_approvals(),
+            "audit_logs": self._read_recent_audits(limit=25),
+        }

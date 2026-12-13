@@ -1,80 +1,133 @@
-DASHBOARD_HTML = """<!DOCTYPE html>
+﻿DASHBOARD_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Mini-SOAR Operations Console</title>
+  <title>Mini-SOAR | SOC Operations Console</title>
   <style>
     :root {
-      --bg: #0b0f19;
-      --panel: #131a2a;
-      --border: #23304a;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
+      --bg: #0b1120;
+      --panel: #111827;
+      --border: #1f2937;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
       --accent: #38bdf8;
-      --accent-hover: #0284c7;
       --danger: #ef4444;
-      --danger-hover: #dc2626;
-      --ok: #22c55e;
       --warn: #f59e0b;
+      --success: #10b981;
     }
-    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
-    .container { max-width: 1220px; margin: 0 auto; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+    }
+    .container { max-width: 1200px; margin: 0 auto; }
     header {
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-      gap: 16px; background: var(--panel); border: 1px solid var(--border);
-      border-radius: 10px; padding: 16px 20px; margin-bottom: 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 24px;
     }
-    h1 { margin: 0; font-size: 1.25rem; letter-spacing: 0.4px; }
+    h1 { margin: 0; font-size: 1.4rem; letter-spacing: 0.02em; }
+    .subtitle { color: var(--muted); font-size: 0.88rem; margin-top: 4px; }
     .badges { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
     .badge {
-      padding: 4px 10px; border-radius: 999px; font-size: 0.76rem; font-weight: 600;
-      background: #1e293b; border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: #1e293b;
+      border: 1px solid #334155;
     }
-    .badge.live { color: var(--ok); border-color: rgba(34,197,94,0.4); }
-    .badge.dry { color: var(--warn); border-color: rgba(245,158,11,0.4); }
-    .key-box { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; color: var(--muted); }
-    .key-box input, .sim-form input, .sim-form select {
-      background: #0b0f19; border: 1px solid var(--border); color: var(--text);
-      padding: 7px 10px; border-radius: 6px; font-size: 0.85rem;
+    .badge.dry { color: #38bdf8; border-color: #0284c7; }
+    .badge.live { color: #ef4444; border-color: #dc2626; }
+    .badge.hitl { color: #fbbf24; border-color: #d97706; }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 20px;
     }
-    .panel {
-      background: var(--panel); border: 1px solid var(--border);
-      border-radius: 10px; padding: 20px; margin-bottom: 20px;
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
     }
-    .panel-header {
-      display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;
+    .card h2 {
+      margin: 0 0 14px 0;
+      font-size: 1.02rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
     }
-    .panel-header h2 { margin: 0; font-size: 1.05rem; }
-    .sim-presets { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
-    .sim-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .sim-buttons {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
     button {
-      border: none; padding: 7px 13px; border-radius: 6px; cursor: pointer;
-      font-weight: 600; font-size: 0.82rem; transition: background 0.15s;
+      cursor: pointer;
+      border: 1px solid #374151;
+      background: #1f2937;
+      color: var(--text);
+      padding: 9px 14px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      transition: all 0.15s ease;
     }
-    button.btn-primary { background: var(--accent); color: #0b0f19; }
-    button.btn-primary:hover { background: var(--accent-hover); color: #fff; }
-    button.btn-secondary { background: #1e293b; color: var(--text); border: 1px solid var(--border); }
-    button.btn-secondary:hover { background: #293548; }
-    button.unblock-btn { background: var(--danger); color: white; padding: 6px 11px; }
-    button.unblock-btn:hover { background: var(--danger-hover); }
-    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
-    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-weight: 600; text-transform: uppercase; font-size: 0.74rem; }
-    code { background: #0b0f19; padding: 2px 6px; border-radius: 4px; color: var(--accent); }
+    button:hover { border-color: var(--accent); background: #263244; }
+    button.btn-approve { background: #065f46; border-color: #10b981; color: #ecfdf5; }
+    button.btn-approve:hover { background: #047857; }
+    button.btn-reject { background: #7f1d1d; border-color: #ef4444; color: #fef2f2; }
+    button.btn-reject:hover { background: #991b1b; }
+    button.btn-unblock { background: #1e3a8a; border-color: #3b82f6; padding: 6px 10px; font-size: 0.78rem; }
+    .sim-status {
+      margin-top: 12px;
+      font-size: 0.84rem;
+      color: var(--accent);
+      min-height: 20px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; }
     .pill {
-      display: inline-block; padding: 2px 8px; border-radius: 4px;
-      font-size: 0.74rem; font-weight: 600; text-transform: uppercase;
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      background: #1e293b;
     }
-    .pill-simulated, .pill-executed { background: rgba(239,68,68,0.18); color: #fca5a5; }
-    .pill-deduplicated, .pill-ignored, .pill-skipped_low_reputation { background: rgba(148,163,184,0.18); color: #cbd5e1; }
-    .pill-blocked_by_guardrail { background: rgba(245,158,11,0.18); color: #fcd34d; }
-    .empty { color: var(--muted); text-align: center; padding: 20px; }
-    #toast {
-      position: fixed; bottom: 20px; right: 20px; background: #1e293b;
-      border: 1px solid var(--accent); padding: 10px 16px; border-radius: 8px;
-      font-size: 0.85rem; display: none; z-index: 99;
+    .pill.warn { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4); }
+    .pill.danger { background: rgba(239, 68, 68, 0.16); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); }
+    .pill.ok { background: rgba(16, 185, 129, 0.16); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); }
+    .empty { color: var(--muted); font-size: 0.85rem; padding: 8px 0; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .key-bar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .key-bar input {
+      background: #0f172a;
+      border: 1px solid #334155;
+      color: var(--text);
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 0.82rem;
+      width: 220px;
     }
   </style>
 </head>
@@ -82,250 +135,264 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div class="container">
     <header>
       <div>
-        <h1>Mini-SOAR Incident Response Console</h1>
+        <h1>Mini-SOAR Operations Console</h1>
+        <div class="subtitle">Automated SIEM Triage, Threat Intel Enrichment &amp; Human-in-the-Loop Containment</div>
       </div>
       <div class="badges">
-        <span id="modeBadge" class="badge">Loading...</span>
-        <span id="intelBadge" class="badge">Intel: --</span>
-        <span id="ttlBadge" class="badge">Auto-Unban: --s</span>
-        <div class="key-box">
-          <label for="apiKeyInput">API Key:</label>
-          <input id="apiKeyInput" type="password" value="super-secret-soar-key" />
-        </div>
+        <span id="modeBadge" class="badge dry">MODE: LOADING...</span>
+        <span id="hitlBadge" class="badge hitl">APPROVAL GATE: isolate_host</span>
       </div>
     </header>
 
-    <section class="panel">
-      <div class="panel-header">
-        <h2>Alert Simulator (One-Click Playbook Testing)</h2>
-        <span style="font-size:0.8rem; color:var(--muted);">Sends real HTTP POST to <code>/webhook/alert</code></span>
+    <div class="grid">
+      <div class="card">
+        <h2>Alert Simulator &amp; Analyst Session</h2>
+        <div class="key-bar">
+          <label for="apiKeyInput" style="font-size:0.82rem;color:var(--muted);">X-API-Key:</label>
+          <input id="apiKeyInput" type="password" value="super-secret-soar-key" />
+        </div>
+        <div class="sim-buttons">
+          <button onclick="simulateAlert('brute_force', 10, '203.0.113.45', null, '45 failed SSH logins in 60s')">
+            1. Simulate SSH Brute-Force (Auto Block)
+          </button>
+          <button onclick="simulateAlert('ransomware_behavior', 12, '198.51.100.77', '10.0.20.14', 'Mass file encryption detected on finance-ws-14')">
+            2. Simulate Ransomware (Queues Approval)
+          </button>
+          <button onclick="simulateAlert('port_scan', 8, '198.51.100.10', null, 'Low-confidence SYN scan noise')">
+            3. Simulate Low-Reputation Noise
+          </button>
+          <button onclick="simulateAlert('brute_force', 10, '192.168.1.1', null, 'Spoofed gateway traffic')">
+            4. Simulate Gateway Safelist Guardrail
+          </button>
+        </div>
+        <div id="simStatus" class="sim-status"></div>
       </div>
-      <div class="sim-presets">
-        <button class="btn-secondary" onclick="firePreset('brute_force', '203.0.113.45', null, 10, '45 failed SSH logins in 60s')">
-          1. Simulate SSH Brute-Force (203.0.113.45)
-        </button>
-        <button class="btn-secondary" onclick="firePreset('ransomware_behavior', null, '192.168.1.88', 14, 'High-entropy canary file modified')">
-          2. Simulate Ransomware Quarantine (192.168.1.88)
-        </button>
-        <button class="btn-secondary" onclick="firePreset('brute_force', '192.168.1.1', null, 10, 'False positive on default gateway')">
-          3. Test Gateway Safelist Guardrail (192.168.1.1)
-        </button>
-      </div>
-      <div class="sim-form">
-        <select id="customCategory">
-          <option value="brute_force">brute_force (block_ip)</option>
-          <option value="port_scan">port_scan (block_ip)</option>
-          <option value="ransomware_behavior">ransomware_behavior (isolate_host)</option>
-        </select>
-        <input id="customIp" type="text" placeholder="Target IP (e.g. 198.51.100.24)" value="198.51.100.24" />
-        <input id="customDesc" type="text" placeholder="Alert description" value="Custom SOC test trigger" style="min-width:220px;" />
-        <button class="btn-primary" onclick="fireCustomAlert()">Fire Custom Alert</button>
-      </div>
-    </section>
 
-    <section class="panel">
-      <div class="panel-header">
-        <h2>Active Firewall Containments (<span id="activeCount">0</span>)</h2>
-        <span style="font-size:0.8rem; color:var(--muted);">Auto-refreshes every 2s</span>
+      <div class="card" style="border-color: rgba(245, 158, 11, 0.45);">
+        <h2>
+          <span>Pending Analyst Approvals (Human-in-the-Loop)</span>
+          <span id="approvalCount" class="pill warn">0 Pending</span>
+        </h2>
+        <div id="approvalsContainer" class="empty">No high-impact actions waiting for analyst approval.</div>
       </div>
-      <table>
-        <thead>
-          <tr>
-            <th>Target IP</th>
-            <th>Playbook</th>
-            <th>Threat Intel</th>
-            <th>Alert ID</th>
-            <th>Reason</th>
-            <th>Auto-Unban In</th>
-            <th>Action</th>
-          </tr>
-        </thead>
-        <tbody id="activeBody">
-          <tr><td colspan="7" class="empty">No active firewall blocks or host isolations.</td></tr>
-        </tbody>
-      </table>
-    </section>
 
-    <section class="panel">
-      <div class="panel-header">
-        <h2>Recent Incident Audit Log (<code>logs/soar_audit.jsonl</code>)</h2>
+      <div class="card">
+        <h2>
+          <span>Active Containments &amp; Auto-Rollback Timers</span>
+          <span id="activeCount" class="pill danger">0 Active</span>
+        </h2>
+        <div id="activeContainer" class="empty">No active firewall blocks or host isolations.</div>
       </div>
-      <table>
-        <thead>
-          <tr>
-            <th>Timestamp (UTC)</th>
-            <th>Alert / Trigger</th>
-            <th>Target</th>
-            <th>Outcome</th>
-            <th>Details & Threat Intel</th>
-          </tr>
-        </thead>
-        <tbody id="auditBody">
-          <tr><td colspan="5" class="empty">No audit events recorded yet.</td></tr>
-        </tbody>
-      </table>
-    </section>
+
+      <div class="card">
+        <h2>Recent SOAR Audit Trail (JSONL)</h2>
+        <div id="auditContainer" class="empty">Waiting for incoming telemetry...</div>
+      </div>
+    </div>
   </div>
 
-  <div id="toast"></div>
-
   <script>
-    let simCounter = 100;
-
-    function esc(str) {
-      return String(str ?? "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+    function getApiKey() {
+      return document.getElementById("apiKeyInput").value.trim();
     }
 
-    function showToast(msg) {
-      const el = document.getElementById("toast");
-      el.textContent = msg;
-      el.style.display = "block";
-      setTimeout(() => { el.style.display = "none"; }, 3500);
-    }
-
-    async function sendWebhook(payload) {
-      const apiKey = document.getElementById("apiKeyInput").value;
+    async function simulateAlert(category, severity, src_ip, host_ip, description) {
+      const statusEl = document.getElementById("simStatus");
+      statusEl.textContent = "Dispatching alert to SOAR webhook...";
       try {
         const res = await fetch("/webhook/alert", {
           method: "POST",
-          headers: { "Content-Type": "application/json", "X-API-Key": apiKey },
-          body: JSON.stringify(payload)
+          headers: {
+            "Content-Type": "application/json",
+            "X-API-Key": getApiKey()
+          },
+          body: JSON.stringify({ category, severity, src_ip, host_ip, description })
         });
         const data = await res.json();
         if (!res.ok) {
-          showToast(`Error: ${data.detail || "Webhook rejected"}`);
-          return;
+          statusEl.textContent = "Error: " + (data.detail || res.statusText);
+        } else if (data.status === "pending_approval") {
+          statusEl.textContent = `Queued for Analyst Approval (${data.approval_id}): ${data.playbook} on ${data.target}`;
+        } else {
+          statusEl.textContent = `Result [${data.status}]: ${data.reason || data.playbook + " -> " + data.target}`;
         }
-        const outcome = data.result || {};
-        showToast(`Alert ${payload.alert_id}: ${outcome.status || outcome.action}`);
-        refreshDashboard();
+        await refreshState();
       } catch (err) {
-        showToast("Network error calling /webhook/alert");
+        statusEl.textContent = "Request failed: " + err.message;
       }
     }
 
-    function firePreset(category, srcIp, agentIp, severity, description) {
-      simCounter += 1;
-      sendWebhook({
-        alert_id: `SIM-${simCounter}`,
-        category,
-        severity,
-        src_ip: srcIp,
-        agent_ip: agentIp,
-        description
-      });
-    }
-
-    function fireCustomAlert() {
-      const category = document.getElementById("customCategory").value;
-      const ip = document.getElementById("customIp").value.trim();
-      const description = document.getElementById("customDesc").value.trim() || "Manual UI trigger";
-      if (!ip) {
-        showToast("Enter a target IP address first");
-        return;
-      }
-      const isHostIsolation = category === "ransomware_behavior" || category === "malware_detected";
-      firePreset(category, isHostIsolation ? null : ip, isHostIsolation ? ip : null, 11, description);
-    }
-
-    async function unblockTarget(targetIp) {
-      const apiKey = document.getElementById("apiKeyInput").value;
+    async function resolveApproval(approvalId, action) {
+      const statusEl = document.getElementById("simStatus");
       try {
-        const res = await fetch(`/api/unblock/${encodeURIComponent(targetIp)}`, {
+        const res = await fetch(`/api/approvals/${approvalId}/${action}`, {
           method: "POST",
-          headers: { "X-API-Key": apiKey }
+          headers: { "X-API-Key": getApiKey() }
         });
         const data = await res.json();
         if (!res.ok) {
-          showToast(`Error: ${data.detail || "Unblock failed"}`);
-          return;
+          statusEl.textContent = "Approval error: " + (data.detail || res.statusText);
+        } else {
+          statusEl.textContent = `Approval ${approvalId} -> ${data.status} (${data.target})`;
         }
-        showToast(`Released containment for ${targetIp}`);
-        refreshDashboard();
+        await refreshState();
       } catch (err) {
-        showToast("Network error calling unblock endpoint");
+        statusEl.textContent = "Request failed: " + err.message;
       }
     }
 
-    function formatIntel(intel) {
-      if (!intel) return "N/A (Internal Host)";
-      return `Score: ${intel.abuse_confidence_score}% (${intel.country})`;
+    async function manualUnblock(target) {
+      const statusEl = document.getElementById("simStatus");
+      try {
+        const res = await fetch(`/api/unblock/${encodeURIComponent(target)}`, {
+          method: "POST",
+          headers: { "X-API-Key": getApiKey() }
+        });
+        const data = await res.json();
+        statusEl.textContent = res.ok
+          ? `Released containment for ${data.target}`
+          : "Unblock error: " + (data.detail || res.statusText);
+        await refreshState();
+      } catch (err) {
+        statusEl.textContent = "Request failed: " + err.message;
+      }
     }
 
-    async function refreshDashboard() {
+    async function refreshState() {
       try {
         const res = await fetch("/api/state");
-        const data = await res.json();
+        const state = await res.json();
 
         const modeBadge = document.getElementById("modeBadge");
-        if (data.dry_run) {
-          modeBadge.textContent = "MODE: DRY_RUN";
+        if (state.dry_run) {
+          modeBadge.textContent = "MODE: DRY_RUN (SAFE)";
           modeBadge.className = "badge dry";
         } else {
-          modeBadge.textContent = "MODE: LIVE ENFORCEMENT";
+          modeBadge.textContent = "MODE: LIVE FIREWALL";
           modeBadge.className = "badge live";
         }
 
-        const intelBadge = document.getElementById("intelBadge");
-        intelBadge.textContent = `AbuseIPDB: ${data.intel_mode}`;
-        intelBadge.className = data.intel_mode === "LIVE" ? "badge live" : "badge";
+        const hitlBadge = document.getElementById("hitlBadge");
+        const gates = (state.approval_required_playbooks || []).join(", ") || "none";
+        hitlBadge.textContent = `APPROVAL GATE: ${gates}`;
 
-        document.getElementById("ttlBadge").textContent = `Auto-Unban: ${data.auto_unban_seconds}s`;
-
-        const activeBody = document.getElementById("activeBody");
-        const items = data.active_containments || [];
-        document.getElementById("activeCount").textContent = items.length;
-
-        if (items.length === 0) {
-          activeBody.innerHTML = '<tr><td colspan="7" class="empty">No active firewall blocks or host isolations.</td></tr>';
+        // Render Pending Approvals
+        const approvals = state.pending_approvals || [];
+        document.getElementById("approvalCount").textContent = `${approvals.length} Pending`;
+        const approvalsEl = document.getElementById("approvalsContainer");
+        if (approvals.length === 0) {
+          approvalsEl.innerHTML = '<div class="empty">No high-impact actions waiting for analyst approval.</div>';
         } else {
-          activeBody.innerHTML = items.map(item => `
-            <tr>
-              <td><code>${esc(item.target)}</code></td>
-              <td>${esc(item.playbook)}</td>
-              <td>${esc(formatIntel(item.threat_intel))}</td>
-              <td>${esc(item.alert_id)}</td>
-              <td>${esc(item.reason)}</td>
-              <td><strong>${esc(item.seconds_remaining)}s</strong></td>
-              <td><button class="unblock-btn" onclick="unblockTarget('${esc(item.target)}')">Unblock Now</button></td>
-            </tr>
-          `).join("");
+          approvalsEl.innerHTML = `
+            <table>
+              <thead>
+                <tr>
+                  <th>Approval ID</th>
+                  <th>Playbook</th>
+                  <th>Target Host</th>
+                  <th>MITRE ATT&amp;CK</th>
+                  <th>Reason</th>
+                  <th>Waiting</th>
+                  <th>Analyst Decision</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${approvals.map(a => `
+                  <tr>
+                    <td class="mono">${a.approval_id}</td>
+                    <td><span class="pill warn">${a.playbook}</span></td>
+                    <td class="mono">${a.target}</td>
+                    <td>${a.mitre_id} – ${a.mitre_name}</td>
+                    <td>${a.description || a.category}</td>
+                    <td>${a.wait_seconds}s</td>
+                    <td style="display:flex;gap:6px;">
+                      <button class="btn-approve" onclick="resolveApproval('${a.approval_id}', 'approve')">Approve &amp; Execute</button>
+                      <button class="btn-reject" onclick="resolveApproval('${a.approval_id}', 'reject')">Reject</button>
+                    </td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          `;
         }
 
-        const auditBody = document.getElementById("auditBody");
-        const logs = data.audit_logs || [];
-        if (logs.length === 0) {
-          auditBody.innerHTML = '<tr><td colspan="5" class="empty">No audit events recorded yet.</td></tr>';
+        // Render Active Containments
+        const active = state.active_containments || [];
+        document.getElementById("activeCount").textContent = `${active.length} Active`;
+        const activeEl = document.getElementById("activeContainer");
+        if (active.length === 0) {
+          activeEl.innerHTML = '<div class="empty">No active firewall blocks or host isolations.</div>';
         } else {
-          auditBody.innerHTML = logs.map(entry => {
-            const alert = entry.alert || {};
-            const outcome = entry.outcome || {};
-            const status = outcome.status || outcome.action || "unknown";
-            const target = outcome.target || outcome.target_host || alert.src_ip || alert.agent_ip || alert.target || "-";
-            const baseDetail = outcome.command || (outcome.commands ? outcome.commands.join(" ; ") : "") || outcome.reason || outcome.detail || "";
-            const intelNote = outcome.threat_intel ? ` | Intel: ${outcome.threat_intel.abuse_confidence_score}% [${outcome.threat_intel.isp}]` : "";
-            return `
-              <tr>
-                <td>${esc(entry.timestamp)}</td>
-                <td>${esc(alert.category || "-")} (${esc(alert.alert_id || "N/A")})</td>
-                <td><code>${esc(target)}</code></td>
-                <td><span class="pill pill-${esc(status)}">${esc(status)}</span></td>
-                <td>${esc(baseDetail + intelNote)}</td>
-              </tr>
-            `;
-          }).join("");
+          activeEl.innerHTML = `
+            <table>
+              <thead>
+                <tr>
+                  <th>Target</th>
+                  <th>Playbook</th>
+                  <th>Category</th>
+                  <th>MITRE</th>
+                  <th>Auto-Rollback</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${active.map(c => `
+                  <tr>
+                    <td class="mono">${c.target}</td>
+                    <td><span class="pill danger">${c.playbook}</span></td>
+                    <td>${c.category}</td>
+                    <td class="mono">${c.mitre_id}</td>
+                    <td>${c.remaining_seconds}s remaining</td>
+                    <td><button class="btn-unblock" onclick="manualUnblock('${c.target}')">Unblock Now</button></td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          `;
         }
-      } catch (e) {
-        console.error("Dashboard poll failed", e);
+
+        // Render Audit Logs
+        const audits = state.audit_logs || [];
+        const auditEl = document.getElementById("auditContainer");
+        if (audits.length === 0) {
+          auditEl.innerHTML = '<div class="empty">Waiting for incoming telemetry...</div>';
+        } else {
+          auditEl.innerHTML = `
+            <table>
+              <thead>
+                <tr>
+                  <th>Timestamp (UTC)</th>
+                  <th>Status</th>
+                  <th>Playbook / Category</th>
+                  <th>Target</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${audits.map(log => {
+                  const st = log.status || "info";
+                  const cls = st.includes("executed") ? "ok" : (st.includes("approval_queued") ? "warn" : "");
+                  return `
+                    <tr>
+                      <td class="mono" style="font-size:0.78rem;">${(log.timestamp || "").replace("T", " ").slice(0, 19)}</td>
+                      <td><span class="pill ${cls}">${st}</span></td>
+                      <td>${log.playbook || log.category || "-"}</td>
+                      <td class="mono">${log.target || "-"}</td>
+                      <td style="color:var(--muted);">${log.reason || log.mitre || log.approval_id || "-"}</td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          `;
+        }
+      } catch (err) {
+        console.error(err);
       }
     }
 
-    refreshDashboard();
-    setInterval(refreshDashboard, 2000);
+    refreshState();
+    setInterval(refreshState, 2000);
   </script>
 </body>
 </html>
