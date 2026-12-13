@@ -1,0 +1,20 @@
+﻿# Python environments & cache
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Runtime databases & incident audit logs
+data/
+logs/*.jsonl
+logs/*.log
+
+# Local secrets & environment overrides
+.env
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
